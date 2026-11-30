@@ -49,7 +49,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		tracker := linearclient.New(cfg.Linear, cfg.Sync.LinearConcurrency, logger.With("service", "linear"))
 		counts, err := syncsvc.ReconcileRemediation(ctx, syncsvc.RemediationOptions{
 			ProjectID: cfg.RemediationProject, SourceTeamID: cfg.Linear.TeamID, IdleStateID: cfg.RemediationIdleState, DoneStateID: cfg.RemediationDoneState,
-			MaxWrites: cfg.MaxRemediationWrites, DryRun: cfg.DryRun,
+			IdleDelegateID: cfg.RemediationIdleDelegate, MaxWrites: cfg.MaxRemediationWrites, DryRun: cfg.DryRun,
 		}, logger, source, tracker)
 		logger.Info("remediation follow-up result", "counts", counts, "dry_run", cfg.DryRun, "complete", err == nil)
 		return err

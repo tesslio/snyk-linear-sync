@@ -47,12 +47,12 @@ const (
 )
 
 type Config struct {
-	DryRun                                                         bool
-	RemediationProject, RemediationIdleState, RemediationDoneState string
-	MaxRemediationWrites                                           int
-	PlanAndExecuteBound                                            bool
-	ExpectedSettingsSHA256                                         string
-	MaxCreates, MaxUpdates, MaxResolves, MaxCancelDuplicates       *int64
+	DryRun                                                                                  bool
+	RemediationProject, RemediationIdleState, RemediationDoneState, RemediationIdleDelegate string
+	MaxRemediationWrites                                                                    int
+	PlanAndExecuteBound                                                                     bool
+	ExpectedSettingsSHA256                                                                  string
+	MaxCreates, MaxUpdates, MaxResolves, MaxCancelDuplicates                                *int64
 	// PlanJSON exports a private complete plan in dry-run or bounded execution.
 	PlanJSON string
 	// ReviewedPlanJSON and ReviewedPlanSHA256 gate live writes on exact input/decision equivalence.
@@ -164,6 +164,7 @@ func Load(args []string) (Config, error) {
 	remediationProject := fs.String("reconcile-remediation-project", "", "reconcile one remediation project after the caller's successful source sync")
 	remediationIdle := fs.String("remediation-idle-state", "", "immutable ID of the remediation team's known idle state")
 	remediationDone := fs.String("remediation-done-state", "", "immutable ID of the remediation team's completed state")
+	remediationDelegate := fs.String("remediation-idle-delegate", "", "optional immutable ID of one delegate whose inactive work can be closed")
 	remediationMax := fs.Int("max-remediation-writes", 0, "explicit cap for the follow-up, between 1 and 100")
 	dryRun := fs.Bool("dry-run", false, "plan changes without mutating Linear")
 	planJSON := fs.String("plan-json", "", "write a private JSON plan to a new file (requires --dry-run or --plan-and-execute-bound)")
@@ -220,6 +221,7 @@ func Load(args []string) (Config, error) {
 		RemediationProject:      *remediationProject,
 		RemediationIdleState:    *remediationIdle,
 		RemediationDoneState:    *remediationDone,
+		RemediationIdleDelegate: *remediationDelegate,
 		MaxRemediationWrites:    *remediationMax,
 		PlanAndExecuteBound:     *bound,
 		ExpectedSettingsSHA256:  *expectedSettings,
@@ -296,8 +298,8 @@ func Load(args []string) (Config, error) {
 
 func (c Config) Validate() error {
 	var errs []error
-	if c.RemediationProject != "" || c.RemediationIdleState != "" || c.RemediationDoneState != "" || c.MaxRemediationWrites != 0 {
-		if !IsLinearTeamUUID(c.RemediationProject) || !IsLinearTeamUUID(c.RemediationIdleState) || !IsLinearTeamUUID(c.RemediationDoneState) || !IsLinearTeamUUID(c.Linear.TeamID) || c.RemediationIdleState == c.RemediationDoneState || c.MaxRemediationWrites < 1 || c.MaxRemediationWrites > 100 {
+	if c.RemediationProject != "" || c.RemediationIdleState != "" || c.RemediationDoneState != "" || c.RemediationIdleDelegate != "" || c.MaxRemediationWrites != 0 {
+		if !IsLinearTeamUUID(c.RemediationProject) || !IsLinearTeamUUID(c.RemediationIdleState) || !IsLinearTeamUUID(c.RemediationDoneState) || !IsLinearTeamUUID(c.Linear.TeamID) || c.RemediationIdleState == c.RemediationDoneState || (c.RemediationIdleDelegate != "" && !IsLinearTeamUUID(c.RemediationIdleDelegate)) || c.MaxRemediationWrites < 1 || c.MaxRemediationWrites > 100 {
 			errs = append(errs, errors.New("remediation follow-up requires immutable project, idle and done state and source team IDs, plus a write limit between 1 and 100"))
 		}
 		if c.PlanAndExecuteBound || c.ReviewedPlanJSON != "" || c.PlanJSON != "" || c.ObservationCheckpoint != "" || c.ReplaySafe || c.Cache.ClearIgnoresColdStart || c.Cache.BypassCache {

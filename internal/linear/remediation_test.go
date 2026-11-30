@@ -59,8 +59,8 @@ func TestRemediationWorkProtection(t *testing.T) {
 	}
 	n.Relations.Nodes[0].RelatedIssue.Identifier = "SNYK-100"
 	n.Delegate = &struct{ ID string }{ID: "agent"}
-	if !n.model().Protected {
-		t.Fatal("delegated work must be protected")
+	if n.model().DelegateID != "agent" || n.model().Protected {
+		t.Fatal("delegate must be surfaced separately from work protection")
 	}
 }
 
@@ -84,5 +84,42 @@ func TestRemediationProtectsPartialConnections(t *testing.T) {
 				t.Errorf("%s with %s should be protected", conn, partial)
 			}
 		}
+	}
+}
+
+func TestRemediationDelegateIdle(t *testing.T) {
+	const ended = `{"id":"session","status":"complete","appUser":{"id":"agent"}}`
+	const completePage = `{"hasNextPage":false}`
+	for _, tc := range []struct {
+		name, nodes, page, updated string
+		want                       bool
+	}{
+		{"complete", "[" + ended + "]", completePage, "now", true},
+		{"changed issue", "[" + ended + "]", completePage, "later", false},
+		{"no proof", "[]", completePage, "now", false},
+		{"another owner only", "[" + strings.Replace(ended, `"agent"`, `"other"`, 1) + "]", completePage, "now", false},
+		{"missing sessions", "null", completePage, "now", false},
+		{"incomplete page", "[" + ended + "]", `{"hasNextPage":true}`, "now", false},
+		{"unknown page", "[" + ended + "]", `{}`, "now", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Client{gql: gqlclient.New("http://linear.test/graphql", &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return jsonResponse(t, `{"data":{"issue":{"id":"child","updatedAt":"`+tc.updated+`","delegate":{"id":"agent"},"agentSessions":{"nodes":`+tc.nodes+`,"pageInfo":`+tc.page+`}}}}`), nil
+			})})}
+			got, err := c.RemediationDelegateIdle(t.Context(), "child", "agent", "now")
+			if err != nil || got != tc.want {
+				t.Fatalf("idle=%v err=%v want=%v", got, err, tc.want)
+			}
+		})
+	}
+	for _, status := range []string{"pending", "active", "awaitingInput", "stale", "unknown"} {
+		t.Run(status, func(t *testing.T) {
+			c := &Client{gql: gqlclient.New("http://linear.test/graphql", &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return jsonResponse(t, `{"data":{"issue":{"id":"child","updatedAt":"now","delegate":{"id":"agent"},"agentSessions":{"nodes":[`+ended+`,{"id":"second","status":"`+status+`","appUser":{"id":"agent"}}],"pageInfo":`+completePage+`}}}}`), nil
+			})})}
+			if got, err := c.RemediationDelegateIdle(t.Context(), "child", "agent", "now"); err != nil || got {
+				t.Fatalf("idle=%v err=%v", got, err)
+			}
+		})
 	}
 }

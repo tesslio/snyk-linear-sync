@@ -879,11 +879,17 @@ snyk-linear-sync --reconcile-remediation-project <project UUID> \
 
 Supply the usual credentials and immutable `LINEAR_TEAM_ID` for the source
 team. Choose an idle state with no in-flight work. The follow-up treats an
-assignment, delegation, attachment, child or unrelated issue relationship as
-protected. It requires an exact source marker and fresh Snyk evidence. It
+assignment, attachment, child or unrelated issue relationship as protected.
+Delegation protects work unless the optional exception below is configured. It requires an exact source marker and fresh Snyk evidence. It
 closes work only for a verified fix, or updates the source
 marker on an exact open replacement. Missing, ambiguous, ignored, snoozed and active
 work is retained. Each mutation is read back; an uncertain mutation stops the
 pass without a retry. The source team and existing PRs are never written.
 `--dry-run` is optional and does not write. See [PROJECT.md](PROJECT.md) for
 how to keep the follow-up separate from the source sync's receipts.
+
+An optional `--remediation-idle-delegate <delegate UUID>` allows only a verified
+fix to complete work delegated to that exact app user. It requires complete
+Linear agent-session data and a terminal session for the configured delegate;
+active, unknown or incomplete session data never permits a write. Relinks
+never change delegated work.

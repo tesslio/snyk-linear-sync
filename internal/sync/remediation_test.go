@@ -18,6 +18,7 @@ type fakeRemediation struct {
 	snapshot                                           model.SnykSnapshot
 	failSnapshot, changeChild, failWrite, failReadback bool
 	writes                                             int
+	delegateIdle, delegateUnavailable                  bool
 }
 
 func (f *fakeRemediation) LoadSnapshot(context.Context) ([]model.ExistingIssue, error) {
@@ -50,6 +51,12 @@ func (f *fakeRemediation) ReadRemediationIssue(_ context.Context, id string) (mo
 		}
 	}
 	return model.RemediationIssue{}, errors.New("not found")
+}
+func (f *fakeRemediation) RemediationDelegateIdle(context.Context, string, string, string) (bool, error) {
+	if f.delegateUnavailable {
+		return false, errors.New("session read unavailable")
+	}
+	return f.delegateIdle, nil
 }
 func (f *fakeRemediation) UpdateRemediationIssue(_ context.Context, id, desc, state string) error {
 	f.writes++
@@ -118,7 +125,7 @@ func TestRemediationEvidence(t *testing.T) {
 }
 
 func TestRemediationFollowup(t *testing.T) {
-	for _, which := range []string{"fixed", "replacement", "protected", "ambiguous marker", "uncertain write", "unverified write", "incomplete source", "changed child", "dry run", "bounded"} {
+	for _, which := range []string{"fixed", "delegate idle", "delegate active", "delegate unknown", "delegate not approved", "replacement", "protected", "ambiguous marker", "uncertain write", "unverified write", "incomplete source", "changed child", "dry run", "bounded"} {
 		t.Run(which, func(t *testing.T) {
 			fp := "snyk:project-a:issue-1:location"
 			fixed := model.Finding{Fingerprint: fp, ProjectName: "target", SnykIssueKey: "issue-key", Status: model.FindingFixed}
@@ -128,6 +135,22 @@ func TestRemediationFollowup(t *testing.T) {
 			opts := RemediationOptions{ProjectID: "remediation-project", SourceTeamID: "source-team", IdleStateID: "idle", DoneStateID: "done", MaxWrites: 1}
 			expectWrites, expectReason, expectState, expectMarker, expectErr := 1, "verified-fixed", "done", "SNYK-100", false
 			switch which {
+			case "delegate idle", "delegate active", "delegate unknown", "delegate not approved":
+				f.children[0].DelegateID = "agent"
+				if which != "delegate not approved" {
+					opts.IdleDelegateID = "agent"
+				}
+				switch which {
+				case "delegate idle":
+					f.delegateIdle = true
+				case "delegate active":
+					expectWrites, expectReason = 0, "delegate-session-not-confirmed-idle"
+				case "delegate unknown":
+					f.delegateUnavailable = true
+					expectWrites, expectErr = 0, true
+				case "delegate not approved":
+					expectWrites, expectReason = 0, "protected"
+				}
 			case "replacement":
 				replacement := fixed
 				replacement.Fingerprint = "snyk:project-b:issue-2:location"
