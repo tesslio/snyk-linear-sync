@@ -863,3 +863,27 @@ retries or establish the final sync outcome.
 Body-read failures retain the `response_read` phase, separate from decode and
 validation failures. Joined error branches preserve cancellation and timeout
 precedence regardless of branch order.
+
+## Follow-up for automated remediation work
+
+An operator can run the same binary in `--reconcile-remediation-project` mode
+as a separate step after a successful source sync. It is off by default and
+does not write the source sync cache. Run under the same single-writer lock
+with a cap no larger than the remaining authorized write budget:
+
+```text
+snyk-linear-sync --reconcile-remediation-project <project UUID> \
+  --remediation-idle-state <idle state UUID> \
+  --remediation-done-state <completed state UUID> --max-remediation-writes 10
+```
+
+Supply the usual credentials and immutable `LINEAR_TEAM_ID` for the source
+team. Choose an idle state with no in-flight work. The follow-up treats an
+assignment, delegation, attachment, child or unrelated issue relationship as
+protected. It requires an exact source marker and fresh Snyk evidence. It
+closes verified fixed or permanently ignored work, or updates the source
+marker on an exact open replacement. Missing, ambiguous, snoozed and active
+work is retained. Each mutation is read back; an uncertain mutation stops the
+pass without a retry. The source team and existing PRs are never written.
+`--dry-run` is optional and does not write. See [PROJECT.md](PROJECT.md) for
+how to keep the follow-up separate from the source sync's receipts.
