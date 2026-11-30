@@ -13,6 +13,7 @@ import (
 type RemediationStore interface {
 	ListRemediationIssues(ctx context.Context, projectID, idleStateID string) ([]model.RemediationIssue, error)
 	ReadRemediationIssue(ctx context.Context, id string) (model.RemediationIssue, error)
+	RemediationDelegateIdle(ctx context.Context, id, delegateID, updatedAt string) (bool, error)
 	LoadIssueByIdentifier(ctx context.Context, identifier string) (model.ExistingIssue, error)
 	LoadSnapshot(context.Context) ([]model.ExistingIssue, error)
 	CheckRemediationStates(ctx context.Context, idleStateID, doneStateID string) (teamID string, err error)
@@ -20,9 +21,9 @@ type RemediationStore interface {
 }
 
 type RemediationOptions struct {
-	ProjectID, SourceTeamID, IdleStateID, DoneStateID string
-	MaxWrites                                         int
-	DryRun                                            bool
+	ProjectID, SourceTeamID, IdleStateID, DoneStateID, IdleDelegateID string
+	MaxWrites                                                         int
+	DryRun                                                            bool
 }
 
 type remediationAction struct{ reason, replacement string }
@@ -166,9 +167,24 @@ func ReconcileRemediation(ctx context.Context, opts RemediationOptions, logger *
 			counts[action.reason]++
 			continue
 		}
+		if child.DelegateID != "" && (child.DelegateID != opts.IdleDelegateID || action.reason != "verified-fixed") {
+			counts["protected"]++
+			continue
+		}
 		if writes >= opts.MaxWrites {
 			counts["deferred-by-limit"]++
 			continue
+		}
+
+		if opts.DryRun && child.DelegateID != "" {
+			idle, err := linear.RemediationDelegateIdle(ctx, child.ID, child.DelegateID, child.UpdatedAt)
+			if err != nil {
+				return counts, fmt.Errorf("could not verify delegate inactivity: %w", err)
+			}
+			if !idle {
+				counts["delegate-session-not-confirmed-idle"]++
+				continue
+			}
 		}
 		if opts.DryRun {
 			writes++
@@ -209,6 +225,16 @@ func ReconcileRemediation(ctx context.Context, opts RemediationOptions, logger *
 		if fresh != child {
 			counts["changed-since-read"]++
 			continue
+		}
+		if fresh.DelegateID != "" {
+			idle, err := linear.RemediationDelegateIdle(ctx, fresh.ID, fresh.DelegateID, fresh.UpdatedAt)
+			if err != nil {
+				return counts, fmt.Errorf("could not verify delegate inactivity: %w", err)
+			}
+			if !idle {
+				counts["delegate-session-not-confirmed-idle"]++
+				continue
+			}
 		}
 		writes++
 		if err := linear.UpdateRemediationIssue(ctx, child.ID, desc, state); err != nil {

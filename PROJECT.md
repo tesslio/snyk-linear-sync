@@ -737,3 +737,9 @@ active open replacement by the existing project-independent identity and
 exact Linear fingerprint; in that case update only the marker and record its
 previous source for audit, leaving the work open. Ambiguity, independent work and partial reads permit no write. After an
 unverified write the pass stops; it does not retry or claim completion.
+
+Delegation is protective by default. A caller may name one app-user ID for
+fixed findings only. Immediately before writing, require a complete session
+connection with at least one matching terminal session and no nonterminal or
+unknown sessions. An inaccessible session read fails closed. The allowed idle
+state must not be one in which work starts automatically.

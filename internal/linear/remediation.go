@@ -35,6 +35,14 @@ type remediationRelations struct {
 	}
 	PageInfo *remediationPageInfo
 }
+type remediationSessions struct {
+	Nodes []struct {
+		ID, Status string
+		AppUser    *struct{ ID string }
+	}
+	PageInfo *remediationPageInfo
+}
+
 type remediationNode struct {
 	ID, UpdatedAt                                    string
 	Description, ArchivedAt, CompletedAt, CanceledAt *string
@@ -55,9 +63,13 @@ func (n remediationNode) model() model.RemediationIssue {
 	if n.State != nil {
 		out.StateID, out.StateType = n.State.ID, n.State.Type
 	}
-	out.Protected = n.ArchivedAt != nil || n.CompletedAt != nil || n.CanceledAt != nil || n.Assignee != nil || n.Delegate != nil ||
+	out.Protected = n.ArchivedAt != nil || n.CompletedAt != nil || n.CanceledAt != nil || n.Assignee != nil ||
 		n.Attachments == nil || !n.Attachments.PageInfo.complete() || n.Attachments.Nodes == nil || len(n.Attachments.Nodes) != 0 ||
 		n.Children == nil || !n.Children.PageInfo.complete() || n.Children.Nodes == nil || len(n.Children.Nodes) != 0
+	if n.Delegate != nil {
+		out.DelegateID = n.Delegate.ID
+		out.Protected = out.Protected || out.DelegateID == ""
+	}
 	for _, conn := range []struct {
 		atInverse bool
 		conn      *remediationRelations
@@ -159,6 +171,40 @@ func (c *Client) ReadRemediationIssue(ctx context.Context, id string) (model.Rem
 		return model.RemediationIssue{}, fmt.Errorf("remediation issue not found")
 	}
 	return resp.Issue.model(), nil
+}
+
+// RemediationDelegateIdle requires an explicit, complete session history.
+// Missing access or an ambiguous session is not evidence of inactivity.
+func (c *Client) RemediationDelegateIdle(ctx context.Context, id, delegateID, updatedAt string) (bool, error) {
+	op := gqlclient.NewOperation(`query RemediationDelegateIdle($id: String!) {
+  issue(id: $id) { id updatedAt delegate { id }
+   agentSessions(first: 100) { nodes { id status appUser { id } } pageInfo { hasNextPage } }
+  }
+ }`)
+	op.Var("id", id)
+	var resp struct {
+		Issue *struct {
+			ID, UpdatedAt string
+			Delegate      *struct{ ID string }
+			AgentSessions *remediationSessions
+		}
+	}
+	if err := c.execute(ctx, op, &resp); err != nil {
+		return false, err
+	}
+	i := resp.Issue
+	if i == nil || i.ID != id || i.UpdatedAt != updatedAt || i.Delegate == nil || i.Delegate.ID != delegateID ||
+		i.AgentSessions == nil || !i.AgentSessions.PageInfo.complete() || i.AgentSessions.Nodes == nil {
+		return false, nil
+	}
+	confirmed := false
+	for _, s := range i.AgentSessions.Nodes {
+		if s.ID == "" || s.AppUser == nil || s.AppUser.ID == "" || (s.Status != "complete" && s.Status != "error") {
+			return false, nil
+		}
+		confirmed = confirmed || s.AppUser.ID == delegateID
+	}
+	return confirmed, nil
 }
 
 func (c *Client) UpdateRemediationIssue(ctx context.Context, id, description, stateID string) error {
