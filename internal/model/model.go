@@ -498,3 +498,41 @@ func HasLabelNamed(labels []IssueLabel, name string) bool {
 func (i ExistingIssue) HasLabel(name string) bool {
 	return HasLabelNamed(i.Labels, name)
 }
+
+// RemediationIssue contains only the fields that govern a narrow follow-up
+// mutation. The immutable state allowlist is supplied by the operator.
+type RemediationIssue struct {
+	ID, Description, ProjectID, TeamID, StateID, StateType, UpdatedAt string
+	Protected                                                         bool
+}
+
+var remediationMarker = regexp.MustCompile(`<!-- snyk-remediation-id:\s*([A-Z][A-Z0-9]*-\d+)\s*-->`)
+
+// RemediationSource returns the exact source when all recorded markers agree.
+func RemediationSource(description string) (string, bool) {
+	matches := remediationMarker.FindAllStringSubmatch(description, -1)
+	if len(matches) == 0 || len(matches) != strings.Count(description, "<!-- snyk-remediation-id:") {
+		return "", false
+	}
+	for _, m := range matches[1:] {
+		if m[1] != matches[0][1] {
+			return "", false
+		}
+	}
+	return matches[0][1], true
+}
+
+// IsRemediationSourceLink recognizes a relationship to the current source or
+// one that this follow-up explicitly retained for history after relinking.
+func IsRemediationSourceLink(description, identifier string) bool {
+	source, ok := RemediationSource(description)
+	if !ok || identifier == "" {
+		return false
+	}
+	return identifier == source || strings.Contains(description, "<!-- snyk-remediation-previous-source:"+identifier+" -->")
+}
+
+// ReplaceRemediationSource changes the recorded source marker only.
+func ReplaceRemediationSource(description, identifier string) string {
+	return remediationMarker.ReplaceAllString(description, "<!-- snyk-remediation-id:"+identifier+" -->")
+}
