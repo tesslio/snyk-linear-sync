@@ -731,8 +731,8 @@ follow-up itself never opens, reads or publishes the source cache.
 Selection is by explicit project and idle workflow state on the remediation
 team, plus an unambiguous `snyk-remediation-id` marker naming a managed source
 issue. A missing project or an absent finding is not proof of resolution.
-Close only with a unique exact and terminal record from a fresh Snyk snapshot
-of an active project. An already retired source may instead have a unique
+Close only with a unique exact fixed record from a fresh Snyk snapshot
+of an active project. Ignore status is not proof of a fix. An already retired source may instead have a unique
 active open replacement by the existing project-independent identity and
 exact Linear fingerprint; in that case update only the marker and record its
 previous source for audit, leaving the work open. Ambiguity, independent work and partial reads permit no write. After an

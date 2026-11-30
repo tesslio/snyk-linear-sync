@@ -93,14 +93,14 @@ func TestRemediationEvidence(t *testing.T) {
 	untilFix := ignored
 	untilFix.DisregardIfFixable = true
 	for name, c := range map[string]tc{
-		"fixed":            {true, false, []model.Finding{finding}, "verified-fixed"},
-		"permanent ignore": {true, false, []model.Finding{ignored}, "verified-permanent-ignore"},
-		"expires":          {true, false, []model.Finding{expiring}, "source-disposition-not-terminal"},
-		"until fix":        {true, false, []model.Finding{untilFix}, "source-disposition-not-terminal"},
-		"missing project":  {false, false, nil, "source-project-not-active"},
-		"inactive project": {true, true, []model.Finding{finding}, "source-project-not-active"},
-		"missing finding":  {true, false, nil, "source-disposition-not-verified"},
-		"conflicting rows": {true, false, []model.Finding{finding, ignored}, "source-disposition-not-verified"},
+		"fixed":                            {true, false, []model.Finding{finding}, "verified-fixed"},
+		"ignore with zero-valued metadata": {true, false, []model.Finding{ignored}, "ignore-not-proof-of-fix"},
+		"expires":                          {true, false, []model.Finding{expiring}, "ignore-not-proof-of-fix"},
+		"until fix":                        {true, false, []model.Finding{untilFix}, "ignore-not-proof-of-fix"},
+		"missing project":                  {false, false, nil, "source-project-not-active"},
+		"inactive project":                 {true, true, []model.Finding{finding}, "source-project-not-active"},
+		"missing finding":                  {true, false, nil, "source-disposition-not-verified"},
+		"conflicting rows":                 {true, false, []model.Finding{finding, ignored}, "source-disposition-not-verified"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := model.SnykSnapshot{ProjectIDs: map[string]struct{}{}, InactiveProjectIDs: map[string]struct{}{}, Findings: c.findings}

@@ -881,8 +881,8 @@ Supply the usual credentials and immutable `LINEAR_TEAM_ID` for the source
 team. Choose an idle state with no in-flight work. The follow-up treats an
 assignment, delegation, attachment, child or unrelated issue relationship as
 protected. It requires an exact source marker and fresh Snyk evidence. It
-closes verified fixed or permanently ignored work, or updates the source
-marker on an exact open replacement. Missing, ambiguous, snoozed and active
+closes work only for a verified fix, or updates the source
+marker on an exact open replacement. Missing, ambiguous, ignored, snoozed and active
 work is retained. Each mutation is read back; an uncertain mutation stops the
 pass without a retry. The source team and existing PRs are never written.
 `--dry-run` is optional and does not write. See [PROJECT.md](PROJECT.md) for

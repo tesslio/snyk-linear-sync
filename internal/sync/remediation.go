@@ -93,8 +93,10 @@ func (e remediationEvidence) decide(source model.ExistingIssue) remediationActio
 	if f.Status == model.FindingFixed {
 		return remediationAction{reason: "verified-fixed"}
 	}
-	if f.Status == model.FindingIgnored && f.IgnoreExpiresAt.IsZero() && !f.DisregardIfFixable {
-		return remediationAction{reason: "verified-permanent-ignore"}
+	// Zero-valued ignore fields do not prove that Snyk supplied permanent
+	// ignore metadata. Leave ignored findings alone rather than completing work.
+	if f.Status == model.FindingIgnored {
+		return remediationAction{reason: "ignore-not-proof-of-fix"}
 	}
 	return remediationAction{reason: "source-disposition-not-terminal"}
 }
@@ -160,7 +162,7 @@ func ReconcileRemediation(ctx context.Context, opts RemediationOptions, logger *
 		}
 		source := sources[0]
 		action := evidence.decide(source)
-		if action.replacement == "" && action.reason != "verified-fixed" && action.reason != "verified-permanent-ignore" {
+		if action.replacement == "" && action.reason != "verified-fixed" {
 			counts[action.reason]++
 			continue
 		}

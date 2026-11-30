@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"git.sr.ht/~emersion/gqlclient"
@@ -60,5 +61,28 @@ func TestRemediationWorkProtection(t *testing.T) {
 	n.Delegate = &struct{ ID string }{ID: "agent"}
 	if !n.model().Protected {
 		t.Fatal("delegated work must be protected")
+	}
+}
+
+func TestRemediationProtectsPartialConnections(t *testing.T) {
+	const complete = `"nodes":[],"pageInfo":{"hasNextPage":false}`
+	for _, conn := range []string{"attachments", "children", "relations", "inverseRelations"} {
+		for _, partial := range []string{
+			`"pageInfo":{"hasNextPage":false}`,
+			`"nodes":null,"pageInfo":{"hasNextPage":false}`,
+			`"nodes":[],"pageInfo":{}`,
+			`"nodes":[],"pageInfo":{"hasNextPage":null}`,
+			`"nodes":[],"pageInfo":{"hasNextPage":true}`,
+		} {
+			body := `{"attachments":{` + complete + `},"children":{` + complete + `},"relations":{` + complete + `},"inverseRelations":{` + complete + `}}`
+			body = strings.Replace(body, `"`+conn+`":{`+complete, `"`+conn+`":{`+partial, 1)
+			var node remediationNode
+			if err := json.Unmarshal([]byte(body), &node); err != nil {
+				t.Fatal(err)
+			}
+			if !node.model().Protected {
+				t.Errorf("%s with %s should be protected", conn, partial)
+			}
+		}
 	}
 }

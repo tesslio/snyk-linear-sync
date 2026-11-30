@@ -18,7 +18,12 @@ const remediationFields = `
  inverseRelations(first: 10) { nodes { type issue { identifier } } pageInfo { hasNextPage } }
 `
 
-type remediationPageInfo struct{ HasNextPage bool }
+type remediationPageInfo struct{ HasNextPage *bool }
+
+func (p *remediationPageInfo) complete() bool {
+	return p != nil && p.HasNextPage != nil && !*p.HasNextPage
+}
+
 type remediationConnection struct {
 	Nodes    []struct{ ID string }
 	PageInfo *remediationPageInfo
@@ -51,13 +56,13 @@ func (n remediationNode) model() model.RemediationIssue {
 		out.StateID, out.StateType = n.State.ID, n.State.Type
 	}
 	out.Protected = n.ArchivedAt != nil || n.CompletedAt != nil || n.CanceledAt != nil || n.Assignee != nil || n.Delegate != nil ||
-		n.Attachments == nil || n.Attachments.PageInfo == nil || n.Attachments.PageInfo.HasNextPage || len(n.Attachments.Nodes) != 0 ||
-		n.Children == nil || n.Children.PageInfo == nil || n.Children.PageInfo.HasNextPage || len(n.Children.Nodes) != 0
+		n.Attachments == nil || !n.Attachments.PageInfo.complete() || n.Attachments.Nodes == nil || len(n.Attachments.Nodes) != 0 ||
+		n.Children == nil || !n.Children.PageInfo.complete() || n.Children.Nodes == nil || len(n.Children.Nodes) != 0
 	for _, conn := range []struct {
 		atInverse bool
 		conn      *remediationRelations
 	}{{false, n.Relations}, {true, n.InverseRelations}} {
-		if conn.conn == nil || conn.conn.PageInfo == nil || conn.conn.PageInfo.HasNextPage {
+		if conn.conn == nil || !conn.conn.PageInfo.complete() || conn.conn.Nodes == nil {
 			out.Protected = true
 			continue
 		}
@@ -116,7 +121,7 @@ func (c *Client) ListRemediationIssues(ctx context.Context, projectID, idleState
 			Issues *struct {
 				Nodes    []remediationNode
 				PageInfo *struct {
-					HasNextPage bool
+					HasNextPage *bool
 					EndCursor   string
 				}
 			}
@@ -124,14 +129,14 @@ func (c *Client) ListRemediationIssues(ctx context.Context, projectID, idleState
 		if err := c.execute(ctx, op, &resp); err != nil {
 			return nil, err
 		}
-		if resp.Issues == nil || resp.Issues.PageInfo == nil {
+		if resp.Issues == nil || resp.Issues.Nodes == nil || resp.Issues.PageInfo == nil || resp.Issues.PageInfo.HasNextPage == nil {
 			return nil, fmt.Errorf("missing remediation page")
 		}
 		for _, n := range resp.Issues.Nodes {
 			result = append(result, n.model())
 		}
 		page := resp.Issues.PageInfo
-		if !page.HasNextPage {
+		if !*page.HasNextPage {
 			return result, nil
 		}
 		if page.EndCursor == "" || seen[page.EndCursor] {
