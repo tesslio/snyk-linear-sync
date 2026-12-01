@@ -1178,9 +1178,8 @@ func extractIdentity(description string) string {
 	return metadataValue(description, "identity:")
 }
 
-// extractClosedReason returns the closed_reason the sync recorded in the
-// metadata block when it cancelled the ticket because its Snyk project
-// disappeared, or "".
+// extractClosedReason returns the closure disposition from the managed
+// metadata block, or "" if none was recorded.
 func extractClosedReason(description string) string {
 	return metadataValue(description, "closed_reason:")
 }

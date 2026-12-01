@@ -47,14 +47,10 @@ const (
 )
 
 type Config struct {
-	DryRun                                                                                  bool
-	RemediationAcrossTeams                                                                  bool
-	RemediationIdleName, RemediationDoneName                                                string
-	RemediationProject, RemediationIdleState, RemediationDoneState, RemediationIdleDelegate string
-	MaxRemediationWrites                                                                    int
-	PlanAndExecuteBound                                                                     bool
-	ExpectedSettingsSHA256                                                                  string
-	MaxCreates, MaxUpdates, MaxResolves, MaxCancelDuplicates                                *int64
+	DryRun                                                   bool
+	PlanAndExecuteBound                                      bool
+	ExpectedSettingsSHA256                                   string
+	MaxCreates, MaxUpdates, MaxResolves, MaxCancelDuplicates *int64
 	// PlanJSON exports a private complete plan in dry-run or bounded execution.
 	PlanJSON string
 	// ReviewedPlanJSON and ReviewedPlanSHA256 gate live writes on exact input/decision equivalence.
@@ -163,14 +159,6 @@ func Load(args []string) (Config, error) {
 	maxUpdates := boundFlag(fs, "max-updates", "maximum updates including reopens (required)")
 	maxResolves := boundFlag(fs, "max-resolves", "maximum resolves (required)")
 	maxCancelDuplicates := boundFlag(fs, "max-cancel-duplicates", "maximum duplicate cancellations for bounded execution (required)")
-	remediationAcross := fs.Bool("reconcile-remediation-across-teams", false, "reconcile marked remediation issues in their own teams after source sync")
-	remediationIdleName := fs.String("remediation-idle-state-name", "", "exact idle state name on each remediation team")
-	remediationDoneName := fs.String("remediation-done-state-name", "", "exact completed state name on each remediation team")
-	remediationProject := fs.String("reconcile-remediation-project", "", "reconcile one remediation project after the caller's successful source sync")
-	remediationIdle := fs.String("remediation-idle-state", "", "immutable ID of the remediation team's known idle state")
-	remediationDone := fs.String("remediation-done-state", "", "immutable ID of the remediation team's completed state")
-	remediationDelegate := fs.String("remediation-idle-delegate", "", "optional immutable ID of one delegate whose inactive work can be closed")
-	remediationMax := fs.Int("max-remediation-writes", 0, "explicit cap for the follow-up, between 1 and 100")
 	dryRun := fs.Bool("dry-run", false, "plan changes without mutating Linear")
 	planJSON := fs.String("plan-json", "", "write a private JSON plan to a new file (requires --dry-run or --plan-and-execute-bound)")
 	reviewedPlanJSON := fs.String("reviewed-plan-json", "", "require this complete private dry-run reconciliation plan before live writes")
@@ -223,14 +211,6 @@ func Load(args []string) (Config, error) {
 
 	cfg := Config{
 		DryRun:                  *dryRun,
-		RemediationAcrossTeams:  *remediationAcross,
-		RemediationIdleName:     *remediationIdleName,
-		RemediationDoneName:     *remediationDoneName,
-		RemediationProject:      *remediationProject,
-		RemediationIdleState:    *remediationIdle,
-		RemediationDoneState:    *remediationDone,
-		RemediationIdleDelegate: *remediationDelegate,
-		MaxRemediationWrites:    *remediationMax,
 		PlanAndExecuteBound:     *bound,
 		ExpectedSettingsSHA256:  *expectedSettings,
 		MaxCreates:              maxCreates,
@@ -306,23 +286,6 @@ func Load(args []string) (Config, error) {
 
 func (c Config) Validate() error {
 	var errs []error
-	if c.RemediationAcrossTeams || c.RemediationProject != "" || c.RemediationIdleState != "" || c.RemediationDoneState != "" ||
-		c.RemediationIdleName != "" || c.RemediationDoneName != "" || c.RemediationIdleDelegate != "" || c.MaxRemediationWrites != 0 {
-		projectMode := IsLinearTeamUUID(c.RemediationProject) && IsLinearTeamUUID(c.RemediationIdleState) &&
-			IsLinearTeamUUID(c.RemediationDoneState) && c.RemediationIdleState != c.RemediationDoneState &&
-			c.RemediationIdleName == "" && c.RemediationDoneName == ""
-		acrossTeams := c.RemediationProject == "" && c.RemediationIdleState == "" && c.RemediationDoneState == "" &&
-			strings.TrimSpace(c.RemediationIdleName) != "" && strings.TrimSpace(c.RemediationDoneName) != "" &&
-			c.RemediationIdleName != c.RemediationDoneName
-		if (c.RemediationAcrossTeams && !acrossTeams) || (!c.RemediationAcrossTeams && !projectMode) ||
-			!IsLinearTeamUUID(c.Linear.TeamID) || (c.RemediationIdleDelegate != "" && !IsLinearTeamUUID(c.RemediationIdleDelegate)) ||
-			c.MaxRemediationWrites < 1 || c.MaxRemediationWrites > 100 {
-			errs = append(errs, errors.New("remediation follow-up requires either explicit project and state IDs or across-teams mode with distinct state names, an immutable source team ID, and a write limit between 1 and 100"))
-		}
-		if c.PlanAndExecuteBound || c.ReviewedPlanJSON != "" || c.PlanJSON != "" || c.ObservationCheckpoint != "" || c.ReplaySafe || c.Cache.ClearIgnoresColdStart || c.Cache.BypassCache {
-			errs = append(errs, errors.New("remediation follow-up is separate from source sync, plan, observation and cache modes"))
-		}
-	}
 	if err := c.ValidateBound(); err != nil {
 		errs = append(errs, err)
 	}

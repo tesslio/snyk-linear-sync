@@ -86,7 +86,7 @@ Update the Linear issue when managed fields differ:
 
 When a previously tracked finding no longer exists in Snyk but its Snyk project still exists, move the Linear issue to the resolved state.
 
-When a previously tracked finding no longer exists because its Snyk project no longer exists, cancel the Linear issue instead. When the sync itself closes an open ticket this way it records `closed_reason: project-missing` (or `project-deactivated`) in the metadata block, so a later run can tell the closure was machine-made and rebind the ticket if the project is recreated. A ticket that is already closed keeps its state and records no `closed_reason`: a `Done` ticket stays `Done`, because the project going away says nothing about how the ticket was closed.
+When a previously tracked finding no longer exists because its Snyk project no longer exists, cancel the Linear issue instead. When the sync itself closes an open ticket this way it records `closed_reason: project-missing` (or `project-deactivated`) in the metadata block, so a later run can tell the closure was machine-made and rebind the ticket if the project is recreated. A ticket that is already closed keeps its state and any existing reason: a `Done` ticket stays `Done`, because the project going away says nothing about how the ticket was closed. On a new source-ticket closure, record the exact disposition in the managed metadata with the fingerprint. Only an explicit Snyk REST fix resolution on a resolved issue, with a valid resolution time and no open coordinates, provides `finding-fixed`. Explicit disappearance, generic resolution, a missing finding, and ignores are separate reasons and not proof of a fix. The sync never closes work in other teams.
 
 ### Reopen Guard
 
@@ -718,33 +718,3 @@ Consumers own validation, bounded retention and truthful final-outcome reporting
 Body-read failures retain the `response_read` phase, separate from decode and
 validation failures. Joined error branches preserve cancellation and timeout
 precedence regardless of branch order.
-
-## Automated remediation follow-up
-
-The source sync's plan, exact mutation receipts and cache publication are
-unchanged. The remediation follow-up is a separate opt-in invocation. A
-scheduler calls it only after verified source completion, under the same
-single-writer admission and within the remaining authorized write budget. It
-must not retry a failed or unverified write attempt automatically. The
-follow-up itself never opens, reads or publishes the source cache.
-
-Selection is by explicit project and idle workflow state on the remediation
-team in project mode. Across-teams mode instead finds issues by a marker
-filter and exact idle state name. It checks the complete, unambiguous marker
-in the issue, then validates the idle and completed states within that
-issue's own team; it never uses a destination from another team. Teams
-without a verified pair are skipped, and the source team remains excluded.
-Both modes require the marker to name a managed source issue. A missing project or an absent finding is not proof of resolution.
-Close only with a unique exact fixed record from a fresh Snyk snapshot
-of an active project. Ignore status is not proof of a fix. An already retired source may instead have a unique
-active open replacement by the existing project-independent identity and
-exact Linear fingerprint; in that case update only the marker and record its
-previous source for audit, leaving the work open. Ambiguity, independent work and partial reads permit no write. After an
-unverified write the pass stops; it does not retry or claim completion.
-
-Delegation is protective by default. A caller may name one app-user ID for
-fixed findings only. Immediately before writing, require a complete session
-connection with at least one matching terminal session and no nonterminal or
-unknown sessions. Across-teams mode also checks undelegated issues for
-active sessions and skips a ticket if that read fails. The allowed idle
-state must not be one in which work starts automatically.

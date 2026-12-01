@@ -77,6 +77,9 @@ type Finding struct {
 	// or when the sync runs without a cache.
 	IgnoreEndedAt time.Time
 
+	// ResolutionType distinguishes an explicit Snyk disposition from generic resolved status.
+	ResolutionType string
+
 	// LastResolvedAt is the most recent last_resolved_at Snyk reports across
 	// the issue's coordinates: when Snyk last saw this issue resolved. Zero
 	// means Snyk reports no resolution at all. LastResolvedAtInvalid is set
@@ -178,10 +181,8 @@ type ExistingIssue struct {
 	// the identity line existed. It lets the sync re-find a ticket after
 	// Snyk recreates its project under a new project ID.
 	Identity string
-	// ClosedReason is the machine-readable reason the sync recorded in the
-	// metadata block when it cancelled the ticket because its Snyk project
-	// disappeared (ClosedReasonProjectMissing / ClosedReasonProjectDeactivated),
-	// or "" when the sync did not close it for that reason.
+	// ClosedReason is the machine-readable reason the sync recorded when it
+	// closed the ticket, or "" if no reason was recorded.
 	ClosedReason string
 	// AwaitingFix records that the sync parked this ticket in Backlog
 	// because Snyk reported the ignore as "until fix available"
@@ -193,11 +194,14 @@ type ExistingIssue struct {
 	AwaitingFix bool
 }
 
-// Closed reasons the sync records in the metadata block when it cancels a
-// ticket only because its Snyk project stopped reporting. They mark the
-// closure as machine-made (not a fix and not a human decision), which is
-// what makes the ticket safe to rebind when Snyk recreates the project.
+// Closed reasons the sync records in the managed metadata block. Only the
+// two project reasons are eligible for rebind on project recreation.
 const (
+	ClosedReasonFindingFixed       = "finding-fixed"
+	ClosedReasonFindingDisappeared = "finding-disappeared"
+	ClosedReasonFindingResolved    = "finding-resolved-unconfirmed"
+	ClosedReasonFindingIgnored     = "finding-ignored"
+	ClosedReasonFindingAbsent      = "finding-absent"
 	ClosedReasonProjectMissing     = "project-missing"
 	ClosedReasonProjectDeactivated = "project-deactivated"
 )
@@ -497,43 +501,4 @@ func HasLabelNamed(labels []IssueLabel, name string) bool {
 
 func (i ExistingIssue) HasLabel(name string) bool {
 	return HasLabelNamed(i.Labels, name)
-}
-
-// RemediationIssue contains only the fields that govern a narrow follow-up
-// mutation. The immutable state allowlist is supplied by the operator.
-type RemediationIssue struct {
-	DelegateID                                                                   string
-	ID, Description, ProjectID, TeamID, StateID, StateType, StateName, UpdatedAt string
-	Protected                                                                    bool
-}
-
-var remediationMarker = regexp.MustCompile(`<!-- snyk-remediation-id:\s*([A-Z][A-Z0-9]*-\d+)\s*-->`)
-
-// RemediationSource returns the exact source when all recorded markers agree.
-func RemediationSource(description string) (string, bool) {
-	matches := remediationMarker.FindAllStringSubmatch(description, -1)
-	if len(matches) == 0 || len(matches) != strings.Count(description, "<!-- snyk-remediation-id:") {
-		return "", false
-	}
-	for _, m := range matches[1:] {
-		if m[1] != matches[0][1] {
-			return "", false
-		}
-	}
-	return matches[0][1], true
-}
-
-// IsRemediationSourceLink recognizes a relationship to the current source or
-// one that this follow-up explicitly retained for history after relinking.
-func IsRemediationSourceLink(description, identifier string) bool {
-	source, ok := RemediationSource(description)
-	if !ok || identifier == "" {
-		return false
-	}
-	return identifier == source || strings.Contains(description, "<!-- snyk-remediation-previous-source:"+identifier+" -->")
-}
-
-// ReplaceRemediationSource changes the recorded source marker only.
-func ReplaceRemediationSource(description, identifier string) string {
-	return remediationMarker.ReplaceAllString(description, "<!-- snyk-remediation-id:"+identifier+" -->")
 }
