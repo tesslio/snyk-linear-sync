@@ -5341,6 +5341,8 @@ func TestRunDoesNotRebindTicketClosedByFixOrPerson(t *testing.T) {
 		closedReason string
 	}{
 		{name: "done by fix or person", state: "Done"},
+		{name: "done with explicit fix evidence", state: "Done", closedReason: model.ClosedReasonFindingFixed},
+		{name: "cancelled with finding evidence", state: "Cancelled", closedReason: model.ClosedReasonFindingDisappeared},
 		{name: "cancelled by person", state: "Cancelled"},
 		// A person moved a sync-cancelled ticket to Done: their decision wins.
 		{name: "sync-cancelled then moved to done", state: "Done", closedReason: model.ClosedReasonProjectMissing},
@@ -5673,20 +5675,21 @@ func TestRunRecordsClosureReasonOnlyForObservedTransition(t *testing.T) {
 		state    string
 		old      string
 		status   model.FindingStatus
-		explicit bool
+		resolved string
 		want     string
 	}{
-		{"explicit fix", "Todo", "", model.FindingFixed, true, model.ClosedReasonFindingFixed},
-		{"generic resolution", "Todo", "", model.FindingFixed, false, model.ClosedReasonFindingResolved},
-		{"ignored", "Todo", "", model.FindingIgnored, false, model.ClosedReasonFindingIgnored},
-		{"already closed", "Done", "", model.FindingFixed, true, ""},
-		{"preserve confirmed fix", "Done", model.ClosedReasonFindingFixed, model.FindingFixed, true, model.ClosedReasonFindingFixed},
-		{"clear stale reason on active finding", "Todo", model.ClosedReasonFindingFixed, model.FindingOpen, false, ""},
+		{"explicit fix", "Todo", "", model.FindingFixed, "fixed", model.ClosedReasonFindingFixed},
+		{"explicit disappearance", "Todo", "", model.FindingFixed, "disappeared", model.ClosedReasonFindingDisappeared},
+		{"generic resolution", "Todo", "", model.FindingFixed, "", model.ClosedReasonFindingResolved},
+		{"ignored", "Todo", "", model.FindingIgnored, "", model.ClosedReasonFindingIgnored},
+		{"already closed", "Done", "", model.FindingFixed, "fixed", ""},
+		{"preserve confirmed fix", "Done", model.ClosedReasonFindingFixed, model.FindingFixed, "fixed", model.ClosedReasonFindingFixed},
+		{"clear stale reason on active finding", "Todo", model.ClosedReasonFindingFixed, model.FindingOpen, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := minimalCfg()
 			f := recreatedProjectFinding("project-a", "issue-a")
-			f.Status, f.ExplicitlyFixed = tc.status, tc.explicit
+			f.Status, f.ResolutionType = tc.status, tc.resolved
 			d := desiredIssue(cfg, f)
 			if tc.old != "" {
 				d.Description = upsertManagedMetadata(d.Description, managedMetadata{
