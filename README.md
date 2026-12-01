@@ -888,6 +888,22 @@ pass without a retry. The source team and existing PRs are never written.
 `--dry-run` is optional and does not write. See [PROJECT.md](PROJECT.md) for
 how to keep the follow-up separate from the source sync's receipts.
 
+To include marked issues across teams, including tickets without a project,
+use the alternative mode (do not mix its flags with the project mode):
+
+```text
+snyk-linear-sync --reconcile-remediation-across-teams \
+  --remediation-idle-state-name <exact idle name> \
+  --remediation-done-state-name <exact completed name> --max-remediation-writes 10
+```
+
+Each candidate's own Linear team must have an unambiguous pair of matching
+states with the expected categories. A missing, inaccessible, or ambiguous
+workflow leaves that team's tickets alone. The same write limit covers all
+teams, and the configured source team remains excluded. A ticket is retained
+if its agent session history cannot be read or contains active work. Use an idle name
+that is not an automatic work pickup state in any participating team.
+
 An optional `--remediation-idle-delegate <delegate UUID>` allows only a verified
 fix to complete work delegated to that exact app user. It requires complete
 Linear agent-session data and a terminal session for the configured delegate;

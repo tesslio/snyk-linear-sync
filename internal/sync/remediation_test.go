@@ -17,7 +17,7 @@ type fakeRemediation struct {
 	children                                           []model.RemediationIssue
 	snapshot                                           model.SnykSnapshot
 	failSnapshot, changeChild, failWrite, failReadback bool
-	writes                                             int
+	writes, sessionReads                               int
 	delegateIdle, delegateUnavailable                  bool
 }
 
@@ -38,6 +38,15 @@ func (f *fakeRemediation) CheckRemediationStates(context.Context, string, string
 func (f *fakeRemediation) ListRemediationIssues(context.Context, string, string) ([]model.RemediationIssue, error) {
 	return append([]model.RemediationIssue(nil), f.children...), nil
 }
+func (f *fakeRemediation) ListMarkedRemediationIssues(context.Context, string) ([]model.RemediationIssue, error) {
+	return append([]model.RemediationIssue(nil), f.children...), nil
+}
+func (f *fakeRemediation) RemediationTeamStates(_ context.Context, team, idle, done string) (string, string, error) {
+	if team == "unknown" {
+		return "", "", nil
+	}
+	return team + "-idle", team + "-done", nil
+}
 func (f *fakeRemediation) ReadRemediationIssue(_ context.Context, id string) (model.RemediationIssue, error) {
 	for _, c := range f.children {
 		if c.ID == id {
@@ -53,6 +62,7 @@ func (f *fakeRemediation) ReadRemediationIssue(_ context.Context, id string) (mo
 	return model.RemediationIssue{}, errors.New("not found")
 }
 func (f *fakeRemediation) RemediationDelegateIdle(context.Context, string, string, string) (bool, error) {
+	f.sessionReads++
 	if f.delegateUnavailable {
 		return false, errors.New("session read unavailable")
 	}
@@ -214,5 +224,56 @@ func TestRemediationFollowup(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRemediationAcrossTeams(t *testing.T) {
+	fixed := model.Finding{Fingerprint: "snyk:project-a:issue-1:location", Status: model.FindingFixed}
+	source := model.ExistingIssue{ID: "source", Identifier: "SNYK-100", Fingerprint: fixed.Fingerprint, ClosedAt: new(time.Now())}
+	for _, cap := range []int{1, 2} {
+		child := func(id, team string) model.RemediationIssue {
+			return model.RemediationIssue{ID: id, TeamID: team, StateID: team + "-idle", StateName: "Waiting",
+				UpdatedAt: "unchanged", Description: "<!-- snyk-remediation-id:SNYK-100 -->"}
+		}
+		a, b, wrong, human, sourceTeam, unknown := child("a", "team-a"), child("b", "team-b"),
+			child("0-wrong", "team-b"), child("0-human", "team-b"), child("0-source", "source-team"), child("0-unknown", "unknown")
+		a.ProjectID = "project-one"
+		wrong.StateID = a.StateID
+		human.Protected = true
+		f := &fakeRemediation{issues: []model.ExistingIssue{source},
+			children: []model.RemediationIssue{a, b, wrong, human, sourceTeam, unknown}, delegateIdle: true,
+			snapshot: model.SnykSnapshot{ProjectIDs: map[string]struct{}{"project-a": {}}, Findings: []model.Finding{fixed}}}
+		counts, err := ReconcileRemediation(t.Context(), RemediationOptions{AcrossTeams: true, SourceTeamID: "source-team",
+			IdleStateName: "Waiting", DoneStateName: "Finished", MaxWrites: cap}, slog.New(slog.NewTextHandler(io.Discard, nil)), fakeRemediationScanner{f}, f)
+		if err != nil || f.writes != cap || counts["verified-fixed"] != cap ||
+			counts["protected"] != 2 || counts["team-workflow-not-confirmed"] != 2 ||
+			counts["deferred-by-limit"] != 2-cap {
+			t.Fatalf("cap=%d writes=%d err=%v counts=%v", cap, f.writes, err, counts)
+		}
+		if f.children[0].StateID != "team-a-done" || cap == 2 && f.children[1].StateID != "team-b-done" ||
+			cap == 1 && f.children[1].StateID != "team-b-idle" || f.children[2] != wrong ||
+			f.children[3] != human || f.children[4] != sourceTeam || f.children[5] != unknown {
+			t.Fatalf("wrong team or scope mutated: %+v", f.children)
+		}
+	}
+}
+
+func TestRemediationStopsAfterRepeatedSessionReadFailures(t *testing.T) {
+	fixed := model.Finding{Fingerprint: "snyk:project-a:issue-1:location", Status: model.FindingFixed}
+	source := model.ExistingIssue{ID: "source", Identifier: "SNYK-100", Fingerprint: fixed.Fingerprint, ClosedAt: new(time.Now())}
+	for _, dryRun := range []bool{false, true} {
+		f := &fakeRemediation{issues: []model.ExistingIssue{source}, delegateUnavailable: true,
+			snapshot: model.SnykSnapshot{ProjectIDs: map[string]struct{}{"project-a": {}}, Findings: []model.Finding{fixed}}}
+		for _, id := range []string{"a", "b", "c", "d"} {
+			f.children = append(f.children, model.RemediationIssue{ID: id, TeamID: "team-a", StateID: "team-a-idle",
+				StateName: "Waiting", UpdatedAt: "unchanged", Description: "<!-- snyk-remediation-id:SNYK-100 -->"})
+		}
+		counts, err := ReconcileRemediation(t.Context(), RemediationOptions{AcrossTeams: true, SourceTeamID: "source-team",
+			IdleStateName: "Waiting", DoneStateName: "Finished", MaxWrites: 1, DryRun: dryRun},
+			slog.New(slog.NewTextHandler(io.Discard, nil)), fakeRemediationScanner{f}, f)
+		if err != nil || f.writes != 0 || f.sessionReads != 3 ||
+			counts["session-read-failed"] != 3 || counts["stopped-after-session-read-failures"] != 1 {
+			t.Fatalf("dry=%v writes=%d reads=%d counts=%v err=%v", dryRun, f.writes, f.sessionReads, counts, err)
+		}
 	}
 }

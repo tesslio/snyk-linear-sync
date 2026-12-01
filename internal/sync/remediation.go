@@ -12,6 +12,8 @@ import (
 
 type RemediationStore interface {
 	ListRemediationIssues(ctx context.Context, projectID, idleStateID string) ([]model.RemediationIssue, error)
+	ListMarkedRemediationIssues(ctx context.Context, idleName string) ([]model.RemediationIssue, error)
+	RemediationTeamStates(ctx context.Context, teamID, idleName, doneName string) (idleID, doneID string, err error)
 	ReadRemediationIssue(ctx context.Context, id string) (model.RemediationIssue, error)
 	RemediationDelegateIdle(ctx context.Context, id, delegateID, updatedAt string) (bool, error)
 	LoadIssueByIdentifier(ctx context.Context, identifier string) (model.ExistingIssue, error)
@@ -22,9 +24,14 @@ type RemediationStore interface {
 
 type RemediationOptions struct {
 	ProjectID, SourceTeamID, IdleStateID, DoneStateID, IdleDelegateID string
+	AcrossTeams                                                       bool
+	IdleStateName, DoneStateName                                      string
 	MaxWrites                                                         int
 	DryRun                                                            bool
 }
+
+// A shared dependency failure must not consume the single-writer window.
+const maxRemediationSessionReadFailures = 3
 
 type remediationAction struct{ reason, replacement string }
 
@@ -106,17 +113,33 @@ func (e remediationEvidence) decide(source model.ExistingIssue) remediationActio
 // successful source sync. It never changes source tickets or their cache.
 func ReconcileRemediation(ctx context.Context, opts RemediationOptions, logger *slog.Logger, snyk SnykClient, linear RemediationStore) (map[string]int, error) {
 	counts := map[string]int{}
-	if opts.ProjectID == "" || opts.SourceTeamID == "" || opts.IdleStateID == "" || opts.DoneStateID == "" || opts.IdleStateID == opts.DoneStateID || opts.MaxWrites < 1 || opts.MaxWrites > 100 {
-		return counts, fmt.Errorf("remediation follow-up requires an explicit project, distinct states and a write limit of 1 to 100")
+	if opts.SourceTeamID == "" || opts.MaxWrites < 1 || opts.MaxWrites > 100 {
+		return counts, fmt.Errorf("remediation follow-up requires an explicit source team and a write limit of 1 to 100")
 	}
-	teamID, err := linear.CheckRemediationStates(ctx, opts.IdleStateID, opts.DoneStateID)
-	if err != nil {
-		return counts, err
+	type states struct{ idle, done string }
+	teamStates := map[string]states{}
+	var children []model.RemediationIssue
+	var err error
+	if opts.AcrossTeams {
+		if opts.IdleStateName == "" || opts.DoneStateName == "" || opts.IdleStateName == opts.DoneStateName ||
+			opts.ProjectID != "" || opts.IdleStateID != "" || opts.DoneStateID != "" {
+			return counts, fmt.Errorf("across-teams remediation requires distinct explicit state names and no project/state IDs")
+		}
+		children, err = linear.ListMarkedRemediationIssues(ctx, opts.IdleStateName)
+	} else {
+		if opts.ProjectID == "" || opts.IdleStateID == "" || opts.DoneStateID == "" || opts.IdleStateID == opts.DoneStateID {
+			return counts, fmt.Errorf("project remediation requires an explicit project and distinct state IDs")
+		}
+		teamID, stateErr := linear.CheckRemediationStates(ctx, opts.IdleStateID, opts.DoneStateID)
+		if stateErr != nil {
+			return counts, stateErr
+		}
+		if teamID == "" || teamID == opts.SourceTeamID {
+			return counts, fmt.Errorf("remediation states must belong to a different team from the source")
+		}
+		teamStates[teamID] = states{opts.IdleStateID, opts.DoneStateID}
+		children, err = linear.ListRemediationIssues(ctx, opts.ProjectID, opts.IdleStateID)
 	}
-	if teamID == "" || teamID == opts.SourceTeamID {
-		return counts, fmt.Errorf("remediation states must belong to a different team from the source")
-	}
-	children, err := linear.ListRemediationIssues(ctx, opts.ProjectID, opts.IdleStateID)
 	if err != nil {
 		return counts, err
 	}
@@ -145,7 +168,9 @@ func ReconcileRemediation(ctx context.Context, opts RemediationOptions, logger *
 	}
 	writes := 0
 	for _, child := range children {
-		if child.Protected || child.TeamID != teamID || child.ProjectID != opts.ProjectID || child.StateID != opts.IdleStateID || child.UpdatedAt == "" {
+		if child.Protected || child.TeamID == "" || child.TeamID == opts.SourceTeamID || child.UpdatedAt == "" ||
+			opts.AcrossTeams && child.StateName != opts.IdleStateName ||
+			!opts.AcrossTeams && (child.ProjectID != opts.ProjectID || child.StateID != opts.IdleStateID) {
 			counts["protected"]++
 			continue
 		}
@@ -176,10 +201,33 @@ func ReconcileRemediation(ctx context.Context, opts RemediationOptions, logger *
 			continue
 		}
 
-		if opts.DryRun && child.DelegateID != "" {
+		pair, ok := teamStates[child.TeamID]
+		if opts.AcrossTeams && !ok {
+			idle, done, err := linear.RemediationTeamStates(ctx, child.TeamID, opts.IdleStateName, opts.DoneStateName)
+			if err != nil {
+				logger.Warn("could not read remediation team states; retaining work", "team_id", child.TeamID)
+			} else {
+				pair = states{idle, done}
+			}
+			teamStates[child.TeamID] = pair
+		}
+		if pair.idle == "" || pair.done == "" || child.StateID != pair.idle {
+			counts["team-workflow-not-confirmed"]++
+			continue
+		}
+
+		if opts.DryRun && (opts.AcrossTeams || child.DelegateID != "") {
 			idle, err := linear.RemediationDelegateIdle(ctx, child.ID, child.DelegateID, child.UpdatedAt)
 			if err != nil {
-				return counts, fmt.Errorf("could not verify delegate inactivity: %w", err)
+				if !opts.AcrossTeams {
+					return counts, fmt.Errorf("could not verify delegate inactivity: %w", err)
+				}
+				counts["session-read-failed"]++
+				if counts["session-read-failed"] == maxRemediationSessionReadFailures {
+					counts["stopped-after-session-read-failures"]++
+					return counts, nil
+				}
+				continue
 			}
 			if !idle {
 				counts["delegate-session-not-confirmed-idle"]++
@@ -201,7 +249,7 @@ func ReconcileRemediation(ctx context.Context, opts RemediationOptions, logger *
 			counts["source-changed-since-read"]++
 			continue
 		}
-		desc, state := child.Description, opts.DoneStateID
+		desc, state := child.Description, pair.done
 		if action.replacement != "" {
 			replacement, err := linear.LoadIssueByIdentifier(ctx, action.replacement)
 			if err != nil {
@@ -226,10 +274,18 @@ func ReconcileRemediation(ctx context.Context, opts RemediationOptions, logger *
 			counts["changed-since-read"]++
 			continue
 		}
-		if fresh.DelegateID != "" {
+		if opts.AcrossTeams || fresh.DelegateID != "" {
 			idle, err := linear.RemediationDelegateIdle(ctx, fresh.ID, fresh.DelegateID, fresh.UpdatedAt)
 			if err != nil {
-				return counts, fmt.Errorf("could not verify delegate inactivity: %w", err)
+				if !opts.AcrossTeams {
+					return counts, fmt.Errorf("could not verify delegate inactivity: %w", err)
+				}
+				counts["session-read-failed"]++
+				if counts["session-read-failed"] == maxRemediationSessionReadFailures {
+					counts["stopped-after-session-read-failures"]++
+					return counts, nil
+				}
+				continue
 			}
 			if !idle {
 				counts["delegate-session-not-confirmed-idle"]++

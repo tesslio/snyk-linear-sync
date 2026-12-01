@@ -11,7 +11,7 @@ import (
 
 const remediationFields = `
  id description updatedAt archivedAt completedAt canceledAt
- project { id } team { id } state { id type } assignee { id } delegate { id }
+ project { id } team { id } state { id type name } assignee { id } delegate { id }
  attachments(first: 1) { nodes { id } pageInfo { hasNextPage } }
  children(first: 1) { nodes { id } pageInfo { hasNextPage } }
  relations(first: 10) { nodes { type relatedIssue { identifier } } pageInfo { hasNextPage } }
@@ -47,7 +47,7 @@ type remediationNode struct {
 	ID, UpdatedAt                                    string
 	Description, ArchivedAt, CompletedAt, CanceledAt *string
 	Project, Team, Assignee, Delegate                *struct{ ID string }
-	State                                            *struct{ ID, Type string }
+	State                                            *struct{ ID, Type, Name string }
 	Attachments, Children                            *remediationConnection
 	Relations, InverseRelations                      *remediationRelations
 }
@@ -61,7 +61,7 @@ func (n remediationNode) model() model.RemediationIssue {
 		out.TeamID = n.Team.ID
 	}
 	if n.State != nil {
-		out.StateID, out.StateType = n.State.ID, n.State.Type
+		out.StateID, out.StateType, out.StateName = n.State.ID, n.State.Type, n.State.Name
 	}
 	out.Protected = n.ArchivedAt != nil || n.CompletedAt != nil || n.CanceledAt != nil || n.Assignee != nil ||
 		n.Attachments == nil || !n.Attachments.PageInfo.complete() || n.Attachments.Nodes == nil || len(n.Attachments.Nodes) != 0 ||
@@ -119,7 +119,76 @@ func (c *Client) CheckRemediationStates(ctx context.Context, idleStateID, doneSt
 	return "", fmt.Errorf("remediation idle state must be open")
 }
 
+// RemediationTeamStates returns no pair unless both names resolve unambiguously
+// within this team and have the expected workflow categories.
+func (c *Client) RemediationTeamStates(ctx context.Context, teamID, idleName, doneName string) (string, string, error) {
+	op := gqlclient.NewOperation(`query RemediationTeamStates($team: String!, $names: [String!]!) {
+  workflowStates(first: 3, filter: {team: {id: {eq: $team}}, name: {in: $names}}) {
+   nodes { id name type team { id } } pageInfo { hasNextPage }
+  }
+ }`)
+	op.Var("team", teamID)
+	op.Var("names", []string{idleName, doneName})
+	var resp struct {
+		WorkflowStates *struct {
+			Nodes []struct {
+				ID, Name, Type string
+				Team           *struct{ ID string }
+			}
+			PageInfo *remediationPageInfo
+		}
+	}
+	if err := c.execute(ctx, op, &resp); err != nil {
+		return "", "", err
+	}
+	states := resp.WorkflowStates
+	if states == nil || !states.PageInfo.complete() || len(states.Nodes) != 2 {
+		return "", "", nil
+	}
+	var idle, done string
+	for _, state := range states.Nodes {
+		if state.ID == "" || state.Team == nil || state.Team.ID != teamID {
+			return "", "", nil
+		}
+		switch {
+		case state.Name == idleName && openRemediationState(state.Type):
+			idle = state.ID
+		case state.Name == doneName && state.Type == "completed":
+			done = state.ID
+		default:
+			return "", "", nil
+		}
+	}
+	if idle == "" || done == "" || idle == done {
+		return "", "", nil
+	}
+	return idle, done, nil
+}
+
+func openRemediationState(stateType string) bool {
+	switch stateType {
+	case "backlog", "unstarted", "started", "triage":
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *Client) ListRemediationIssues(ctx context.Context, projectID, idleStateID string) ([]model.RemediationIssue, error) {
+	return c.listRemediationIssues(ctx, map[string]any{
+		"project": map[string]any{"id": map[string]string{"eq": projectID}},
+		"state":   map[string]any{"id": map[string]string{"eq": idleStateID}},
+	})
+}
+
+func (c *Client) ListMarkedRemediationIssues(ctx context.Context, idleName string) ([]model.RemediationIssue, error) {
+	return c.listRemediationIssues(ctx, map[string]any{
+		"description": map[string]string{"contains": "snyk-remediation-id:"},
+		"state":       map[string]any{"name": map[string][]string{"in": {idleName}}},
+	})
+}
+
+func (c *Client) listRemediationIssues(ctx context.Context, filter map[string]any) ([]model.RemediationIssue, error) {
 	var after *string
 	seen := map[string]bool{}
 	var result []model.RemediationIssue
@@ -127,7 +196,7 @@ func (c *Client) ListRemediationIssues(ctx context.Context, projectID, idleState
 		op := gqlclient.NewOperation(`query RemediationIssues($filter: IssueFilter!, $after: String) {
    issues(first: 100, after: $after, filter: $filter) { nodes {` + remediationFields + `} pageInfo { hasNextPage endCursor } }
   }`)
-		op.Var("filter", map[string]any{"project": map[string]any{"id": map[string]string{"eq": projectID}}, "state": map[string]any{"id": map[string]string{"eq": idleStateID}}})
+		op.Var("filter", filter)
 		op.Var("after", after)
 		var resp struct {
 			Issues *struct {
@@ -174,7 +243,8 @@ func (c *Client) ReadRemediationIssue(ctx context.Context, id string) (model.Rem
 }
 
 // RemediationDelegateIdle requires an explicit, complete session history.
-// Missing access or an ambiguous session is not evidence of inactivity.
+// If delegateID is empty, the issue must still be undelegated and may have
+// no sessions. Any active or ambiguous session protects the issue.
 func (c *Client) RemediationDelegateIdle(ctx context.Context, id, delegateID, updatedAt string) (bool, error) {
 	op := gqlclient.NewOperation(`query RemediationDelegateIdle($id: String!) {
   issue(id: $id) { id updatedAt delegate { id }
@@ -193,11 +263,11 @@ func (c *Client) RemediationDelegateIdle(ctx context.Context, id, delegateID, up
 		return false, err
 	}
 	i := resp.Issue
-	if i == nil || i.ID != id || i.UpdatedAt != updatedAt || i.Delegate == nil || i.Delegate.ID != delegateID ||
+	if i == nil || i.ID != id || i.UpdatedAt != updatedAt || (i.Delegate != nil) != (delegateID != "") || i.Delegate != nil && i.Delegate.ID != delegateID ||
 		i.AgentSessions == nil || !i.AgentSessions.PageInfo.complete() || i.AgentSessions.Nodes == nil {
 		return false, nil
 	}
-	confirmed := false
+	confirmed := delegateID == ""
 	for _, s := range i.AgentSessions.Nodes {
 		if s.ID == "" || s.AppUser == nil || s.AppUser.ID == "" || (s.Status != "complete" && s.Status != "error") {
 			return false, nil
