@@ -30,6 +30,9 @@ type RemediationOptions struct {
 	DryRun                                                            bool
 }
 
+// A shared dependency failure must not consume the single-writer window.
+const maxRemediationSessionReadFailures = 3
+
 type remediationAction struct{ reason, replacement string }
 
 type remediationEvidence struct {
@@ -220,6 +223,10 @@ func ReconcileRemediation(ctx context.Context, opts RemediationOptions, logger *
 					return counts, fmt.Errorf("could not verify delegate inactivity: %w", err)
 				}
 				counts["session-read-failed"]++
+				if counts["session-read-failed"] == maxRemediationSessionReadFailures {
+					counts["stopped-after-session-read-failures"]++
+					return counts, nil
+				}
 				continue
 			}
 			if !idle {
@@ -274,6 +281,10 @@ func ReconcileRemediation(ctx context.Context, opts RemediationOptions, logger *
 					return counts, fmt.Errorf("could not verify delegate inactivity: %w", err)
 				}
 				counts["session-read-failed"]++
+				if counts["session-read-failed"] == maxRemediationSessionReadFailures {
+					counts["stopped-after-session-read-failures"]++
+					return counts, nil
+				}
 				continue
 			}
 			if !idle {
