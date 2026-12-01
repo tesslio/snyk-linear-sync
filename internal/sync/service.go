@@ -550,11 +550,18 @@ func (s *Service) Run(ctx context.Context) (result RunResult, runErr error) {
 		}
 
 		if matched {
-			// Stamp a closure only if the sync is moving an existing open
-			// issue to a terminal state. Do not turn an old human closure
-			// into sync evidence or backfill already-terminal tickets.
+			// Stamp a new closure, or retain the actual closure-time reason
+			// for an exact occurrence that remains terminal. A later
+			// observation does not explain why the ticket was first closed.
+			// Never backfill a reason onto an already-terminal ticket.
 			reason := reportedClosureReason(finding)
-			if reason != "" && (!isTerminalLinearState(existing, s.cfg.Linear.States) || (reason == existing.ClosedReason && existing.Fingerprint == finding.Fingerprint)) {
+			if isTerminalLinearState(existing, s.cfg.Linear.States) {
+				reason = ""
+				if !isNonTerminalModelState(desired.State) && existing.Fingerprint == finding.Fingerprint {
+					reason = existing.ClosedReason
+				}
+			}
+			if reason != "" {
 				identity := model.FindingIdentity(finding)
 				if finding.ProjectClusterUnknown {
 					identity = existing.Identity
