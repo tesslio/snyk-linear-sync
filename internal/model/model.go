@@ -58,10 +58,6 @@ type Finding struct {
 	IssueURL              string
 	IssueAPIURL           string
 	Status                FindingStatus
-
-	// ExplicitlyFixed distinguishes a positive Snyk fix from a generic resolved status.
-	ExplicitlyFixed bool
-
 	IntroducedThrough     string
 	SourceFile            string
 	SourceCommitID        string
@@ -80,6 +76,9 @@ type Finding struct {
 	// ignore still applies, when no disregard-if-fixable ignore is known,
 	// or when the sync runs without a cache.
 	IgnoreEndedAt time.Time
+
+	// ResolutionType distinguishes an explicit Snyk disposition from generic resolved status.
+	ResolutionType string
 
 	// LastResolvedAt is the most recent last_resolved_at Snyk reports across
 	// the issue's coordinates: when Snyk last saw this issue resolved. Zero
@@ -199,6 +198,7 @@ type ExistingIssue struct {
 // two project reasons are eligible for rebind on project recreation.
 const (
 	ClosedReasonFindingFixed       = "finding-fixed"
+	ClosedReasonFindingDisappeared = "finding-disappeared"
 	ClosedReasonFindingResolved    = "finding-resolved-unconfirmed"
 	ClosedReasonFindingIgnored     = "finding-ignored"
 	ClosedReasonFindingAbsent      = "finding-absent"
