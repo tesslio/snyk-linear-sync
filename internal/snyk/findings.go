@@ -537,6 +537,7 @@ func (c *Client) findingFromIssue(
 		IssueURL:              c.issueUIURL(orgSlug, projectID, urlKey),
 		IssueAPIURL:           c.issueAPIURL(issue.ID),
 		Status:                mapStatus(issue.Attributes, ignoreMeta.ExpiresAt, ignoreMeta.DisregardIfFixable),
+		ExplicitlyFixed:       explicitlyFixed(issue.Attributes),
 		IntroducedThrough:     introducedThrough(issue.Attributes.Coordinates),
 		SourceFile:            source.File,
 		SourceCommitID:        source.CommitID,
@@ -1661,6 +1662,12 @@ func parseIssueTimestamp(raw string) time.Time {
 func issueResolved(issue issueAttributes) bool {
 	status := strings.ToLower(issue.Status)
 	return status == "resolved" || status == "fixed" || coordinateResolved(issue.Coordinates) || strings.ToLower(issue.Resolution.Type) == "fixed"
+}
+
+// explicitlyFixed is stricter than issueResolved: a generic terminal status
+// or resolved coordinates alone do not say why a finding went away.
+func explicitlyFixed(issue issueAttributes) bool {
+	return strings.EqualFold(issue.Status, "fixed") || strings.EqualFold(issue.Resolution.Type, "fixed")
 }
 
 func mapStatus(issue issueAttributes, ignoreExpiresAt time.Time, disregardIfFixable bool) model.FindingStatus {
