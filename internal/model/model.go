@@ -58,8 +58,10 @@ type Finding struct {
 	IssueURL              string
 	IssueAPIURL           string
 	Status                FindingStatus
+
 	// ExplicitlyFixed distinguishes a positive Snyk fix from a generic resolved status.
-	ExplicitlyFixed       bool
+	ExplicitlyFixed bool
+
 	IntroducedThrough     string
 	SourceFile            string
 	SourceCommitID        string
