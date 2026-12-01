@@ -5662,8 +5662,53 @@ func TestRunResolveLoopRecordsClosedReasonOnlyWhenSyncCloses(t *testing.T) {
 	if r, ok := reasons["done"]; ok && r != "" {
 		t.Fatalf("ticket already Done before its project vanished got closed_reason %q; that closure was not the sync's", r)
 	}
-	if reasons["fixed"] != "" {
-		t.Fatalf("ticket resolved in an active project got closed_reason %q", reasons["fixed"])
+	if got := reasons["fixed"]; got != model.ClosedReasonFindingAbsent {
+		t.Fatalf("missing finding in active project closed_reason = %q, want %q", got, model.ClosedReasonFindingAbsent)
+	}
+}
+
+func TestRunRecordsClosureReasonOnlyForObservedTransition(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		state    string
+		old      string
+		status   model.FindingStatus
+		explicit bool
+		want     string
+	}{
+		{"explicit fix", "Todo", "", model.FindingFixed, true, model.ClosedReasonFindingFixed},
+		{"generic resolution", "Todo", "", model.FindingFixed, false, model.ClosedReasonFindingResolved},
+		{"ignored", "Todo", "", model.FindingIgnored, false, model.ClosedReasonFindingIgnored},
+		{"already closed", "Done", "", model.FindingFixed, true, ""},
+		{"preserve confirmed fix", "Done", model.ClosedReasonFindingFixed, model.FindingFixed, true, model.ClosedReasonFindingFixed},
+		{"clear stale reason on active finding", "Todo", model.ClosedReasonFindingFixed, model.FindingOpen, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := minimalCfg()
+			f := recreatedProjectFinding("project-a", "issue-a")
+			f.Status, f.ExplicitlyFixed = tc.status, tc.explicit
+			d := desiredIssue(cfg, f)
+			if tc.old != "" {
+				d.Description = upsertManagedMetadata(d.Description, managedMetadata{
+					Fingerprint: f.Fingerprint, ClosedReason: tc.old, Identity: model.FindingIdentity(f),
+				})
+			}
+			existing := storedIssue("existing-1", "SNYK-1", tc.state, d)
+			linear := &fakeLinear{snapshot: []model.ExistingIssue{existing}}
+			snyk := fakeSnyk{snapshot: model.SnykSnapshot{
+				Findings: []model.Finding{f}, ProjectIDs: map[string]struct{}{"project-a": {}},
+			}}
+			if _, err := New(cfg, discardLogger(), snyk, linear, nil).Run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			got := existing.ClosedReason
+			if len(linear.updated) == 1 {
+				got = storedIssue("", "", "", linear.updated[0]).ClosedReason
+			}
+			if len(linear.updated) > 1 || len(linear.created) != 0 || got != tc.want {
+				t.Fatalf("updates=%d creates=%d closed_reason=%q; want closed_reason=%q", len(linear.updated), len(linear.created), got, tc.want)
+			}
+		})
 	}
 }
 
