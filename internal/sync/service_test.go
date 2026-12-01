@@ -5684,6 +5684,8 @@ func TestRunRecordsClosureReasonOnlyForObservedTransition(t *testing.T) {
 		{"ignored", "Todo", "", model.FindingIgnored, "", model.ClosedReasonFindingIgnored},
 		{"already closed", "Done", "", model.FindingFixed, "fixed", ""},
 		{"preserve confirmed fix", "Done", model.ClosedReasonFindingFixed, model.FindingFixed, "fixed", model.ClosedReasonFindingFixed},
+		{"preserve confirmed fix without new resolution evidence", "Done", model.ClosedReasonFindingFixed, model.FindingFixed, "", model.ClosedReasonFindingFixed},
+		{"preserve original ignore on later fix", "Cancelled", model.ClosedReasonFindingIgnored, model.FindingFixed, "fixed", model.ClosedReasonFindingIgnored},
 		{"clear stale reason on active finding", "Todo", model.ClosedReasonFindingFixed, model.FindingOpen, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
