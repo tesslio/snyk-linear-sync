@@ -38,24 +38,6 @@ func main() {
 func run(cfg config.Config, logger *slog.Logger) error {
 	ctx := context.Background()
 
-	if cfg.RemediationAcrossTeams || cfg.RemediationProject != "" {
-		// A follow-up must not classify a historical cached disposition as current.
-		fresh := cfg
-		fresh.ReplaySafe = true
-		source, err := snykclient.New(ctx, fresh, logger.With("service", "snyk"))
-		if err != nil {
-			return err
-		}
-		tracker := linearclient.New(cfg.Linear, cfg.Sync.LinearConcurrency, logger.With("service", "linear"))
-		counts, err := syncsvc.ReconcileRemediation(ctx, syncsvc.RemediationOptions{
-			ProjectID: cfg.RemediationProject, SourceTeamID: cfg.Linear.TeamID, IdleStateID: cfg.RemediationIdleState, DoneStateID: cfg.RemediationDoneState,
-			AcrossTeams: cfg.RemediationAcrossTeams, IdleStateName: cfg.RemediationIdleName, DoneStateName: cfg.RemediationDoneName,
-			IdleDelegateID: cfg.RemediationIdleDelegate, MaxWrites: cfg.MaxRemediationWrites, DryRun: cfg.DryRun,
-		}, logger, source, tracker)
-		logger.Info("remediation follow-up result", "counts", counts, "dry_run", cfg.DryRun, "complete", err == nil)
-		return err
-	}
-
 	snyk, err := snykclient.New(ctx, cfg, logger.With("service", "snyk"))
 	if err != nil {
 		return err
