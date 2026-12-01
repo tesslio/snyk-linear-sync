@@ -360,7 +360,7 @@ closed_reason: project-missing
 
 - `fingerprint` is the exact join key to the Snyk finding.
 - `identity` is a project-independent hash of the finding (project origin, name, target file, target reference, repository and Kubernetes cluster, issue key, and location). It is written on every create and update and lets the sync find the ticket again if Snyk recreates the project under a new project ID. Tickets created before this line existed gain it on their next update; the first run after upgrading therefore updates every matched ticket once (a metadata-only change, so no change comment is posted).
-- `closed_reason` is present only on tickets the sync cancelled because their Snyk project went missing (`project-missing`) or was deactivated (`project-deactivated`). It marks the closure as machine-made, not a fix or a human decision. It is dropped as soon as the ticket tracks a live finding again.
+- `closed_reason` records why the sync closed an existing open issue. The `finding-fixed` reason requires an explicit Snyk fixed status or fix resolution. Generic resolution (`finding-resolved-unconfirmed`), an ignore (`finding-ignored`), absence from a scan (`finding-absent`), and missing/deactivated projects (`project-missing` / `project-deactivated`) are not proof of a fix. The accompanying `fingerprint` identifies the exact project and finding occurrence. The sync does not backfill reasons onto already-closed issues, and a live finding clears the reason when the ticket is reused. Consumers must verify the sync writer and current finding state, not trust editable issue text or a terminal Linear state alone.
 
 Changing or removing that block can cause duplicate issues or prevent updates from matching the correct Linear issue.
 
@@ -863,49 +863,3 @@ retries or establish the final sync outcome.
 Body-read failures retain the `response_read` phase, separate from decode and
 validation failures. Joined error branches preserve cancellation and timeout
 precedence regardless of branch order.
-
-## Follow-up for automated remediation work
-
-An operator can run the same binary in `--reconcile-remediation-project` mode
-as a separate step after a successful source sync. It is off by default and
-does not write the source sync cache. Run under the same single-writer lock
-with a cap no larger than the remaining authorized write budget:
-
-```text
-snyk-linear-sync --reconcile-remediation-project <project UUID> \
-  --remediation-idle-state <idle state UUID> \
-  --remediation-done-state <completed state UUID> --max-remediation-writes 10
-```
-
-Supply the usual credentials and immutable `LINEAR_TEAM_ID` for the source
-team. Choose an idle state with no in-flight work. The follow-up treats an
-assignment, attachment, child or unrelated issue relationship as protected.
-Delegation protects work unless the optional exception below is configured. It requires an exact source marker and fresh Snyk evidence. It
-closes work only for a verified fix, or updates the source
-marker on an exact open replacement. Missing, ambiguous, ignored, snoozed and active
-work is retained. Each mutation is read back; an uncertain mutation stops the
-pass without a retry. The source team and existing PRs are never written.
-`--dry-run` is optional and does not write. See [PROJECT.md](PROJECT.md) for
-how to keep the follow-up separate from the source sync's receipts.
-
-To include marked issues across teams, including tickets without a project,
-use the alternative mode (do not mix its flags with the project mode):
-
-```text
-snyk-linear-sync --reconcile-remediation-across-teams \
-  --remediation-idle-state-name <exact idle name> \
-  --remediation-done-state-name <exact completed name> --max-remediation-writes 10
-```
-
-Each candidate's own Linear team must have an unambiguous pair of matching
-states with the expected categories. A missing, inaccessible, or ambiguous
-workflow leaves that team's tickets alone. The same write limit covers all
-teams, and the configured source team remains excluded. A ticket is retained
-if its agent session history cannot be read or contains active work. Use an idle name
-that is not an automatic work pickup state in any participating team.
-
-An optional `--remediation-idle-delegate <delegate UUID>` allows only a verified
-fix to complete work delegated to that exact app user. It requires complete
-Linear agent-session data and a terminal session for the configured delegate;
-active, unknown or incomplete session data never permits a write. Relinks
-never change delegated work.
