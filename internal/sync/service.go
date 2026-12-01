@@ -1717,8 +1717,11 @@ func fixAvailabilitySummary(finding model.Finding) string {
 func reportedClosureReason(finding model.Finding) string {
 	switch finding.Status {
 	case model.FindingFixed:
-		if finding.ExplicitlyFixed {
+		switch finding.ResolutionType {
+		case "fixed":
 			return model.ClosedReasonFindingFixed
+		case "disappeared":
+			return model.ClosedReasonFindingDisappeared
 		}
 		return model.ClosedReasonFindingResolved
 	case model.FindingIgnored:
