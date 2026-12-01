@@ -550,6 +550,23 @@ func (s *Service) Run(ctx context.Context) (result RunResult, runErr error) {
 		}
 
 		if matched {
+			// Stamp a closure only if the sync is moving an existing open
+			// issue to a terminal state. Do not turn an old human closure
+			// into sync evidence or backfill already-terminal tickets.
+			reason := reportedClosureReason(finding)
+			if reason != "" && (!isTerminalLinearState(existing, s.cfg.Linear.States) || (reason == existing.ClosedReason && existing.Fingerprint == finding.Fingerprint)) {
+				identity := model.FindingIdentity(finding)
+				if finding.ProjectClusterUnknown {
+					identity = existing.Identity
+				}
+				desired.Description = upsertManagedMetadata(desired.Description, managedMetadata{
+					Fingerprint:   finding.Fingerprint,
+					Identity:      identity,
+					ManagedLabels: desired.ManagedLabels,
+					ClosedReason:  reason,
+				})
+			}
+
 			// A fix arriving for an "ignored until fix available" finding: Snyk
 			// flips ignored=false, the issue comes back as open, and the sync
 			// must move the ticket it parked in Backlog out again.
@@ -828,6 +845,9 @@ func (s *Service) Run(ctx context.Context) (result RunResult, runErr error) {
 			alreadyClosed := isTerminalLinearState(existing, s.cfg.Linear.States)
 			if !alreadyClosed {
 				closedReason = projectClosedReason(existing.Fingerprint, snykSnapshot.ProjectIDs, snykSnapshot.InactiveProjectIDs)
+				if closedReason == "" {
+					closedReason = model.ClosedReasonFindingAbsent
+				}
 			}
 			// For the same reason it keeps its closed state. A project going
 			// away says nothing about how the ticket was closed, and moving a
@@ -887,10 +907,19 @@ func (s *Service) Run(ctx context.Context) (result RunResult, runErr error) {
 				plan.retained(duplicate.ID, "terminal-duplicate")
 				continue
 			}
+			description := duplicate.Description
+			if duplicate.ClosedReason != "" {
+				description = upsertManagedMetadata(description, managedMetadata{
+					Fingerprint:   duplicate.Fingerprint,
+					Identity:      duplicate.Identity,
+					ManagedLabels: duplicate.ManagedLabels,
+					AwaitingFix:   duplicate.AwaitingFix,
+				})
+			}
 			desired := model.DesiredIssue{
 				Fingerprint:   duplicate.Fingerprint,
 				Title:         duplicate.Title,
-				Description:   duplicate.Description,
+				Description:   description,
 				DueDate:       duplicate.DueDate,
 				State:         model.StateCancelled,
 				StateReason:   "duplicate of another managed issue",
@@ -1602,10 +1631,8 @@ type managedMetadata struct {
 	Identity string
 	// ManagedLabels is the label set the sync owns on this ticket.
 	ManagedLabels []string
-	// ClosedReason records that the sync cancelled the ticket only because
-	// its Snyk project went missing or was deactivated. Written by the
-	// resolve loop; a normal update from a live finding never carries it, so
-	// it is cleared as soon as the ticket tracks an active finding again.
+	// ClosedReason records the sync-observed disposition at closure. Live
+	// findings never carry it.
 	ClosedReason string
 	// AwaitingFix marks the ticket as parked in Backlog for a finding Snyk
 	// reports as "ignored until fix available". Unlike the awaiting-fix
@@ -1685,6 +1712,20 @@ func fixAvailabilitySummary(finding model.Finding) string {
 		return "no fix available"
 	}
 	return strings.Join(parts, ", ")
+}
+
+func reportedClosureReason(finding model.Finding) string {
+	switch finding.Status {
+	case model.FindingFixed:
+		if finding.ExplicitlyFixed {
+			return model.ClosedReasonFindingFixed
+		}
+		return model.ClosedReasonFindingResolved
+	case model.FindingIgnored:
+		return model.ClosedReasonFindingIgnored
+	default:
+		return ""
+	}
 }
 
 func issueState(status model.FindingStatus) model.IssueState {
@@ -2020,8 +2061,8 @@ func missingFindingState(fingerprint string, activeProjects map[string]struct{},
 
 // projectClosedReason returns the metadata closed_reason for a ticket the
 // resolve loop cancels because its Snyk project is gone or deactivated, or ""
-// when the project is still active (the ticket is Done because the finding
-// is no longer present, which is a fix, not a machine-made closure).
+// when there is no project-specific closure reason. Absence of a finding
+// in an active project is not proof of a fix.
 func projectClosedReason(fingerprint string, activeProjects map[string]struct{}, inactiveProjects map[string]struct{}) string {
 	projectID, ok := FingerprintProjectID(fingerprint)
 	if !ok {
