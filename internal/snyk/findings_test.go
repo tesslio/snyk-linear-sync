@@ -184,19 +184,23 @@ func TestMapStatusDisregardIfFixableTakesPrecedenceOverExpiry(t *testing.T) {
 	}
 }
 
-func TestExplicitlyFixedRequiresPositiveSnykEvidence(t *testing.T) {
+func TestReportedResolutionTypeRequiresPositiveSnykEvidence(t *testing.T) {
+	const resolvedAt = "2026-01-01T00:00:00Z"
+	exactFix := resolution{Type: "fixed", ResolvedAt: resolvedAt}
 	for _, tc := range []struct {
 		attrs issueAttributes
-		want  bool
+		want  string
 	}{
-		{issueAttributes{Status: "fixed"}, true},
-		{issueAttributes{Status: "resolved", Resolution: resolution{Type: "fixed"}}, true},
-		{issueAttributes{Status: "resolved", Resolution: resolution{Type: "disappeared"}}, false},
-		{issueAttributes{Status: "resolved"}, false},
-		{issueAttributes{Ignored: true}, false},
+		{issueAttributes{Status: "resolved", Resolution: exactFix}, "fixed"},
+		{issueAttributes{Status: "resolved", Resolution: resolution{Type: "disappeared", ResolvedAt: resolvedAt}}, "disappeared"},
+		{issueAttributes{Status: "resolved", Resolution: resolution{Type: "fixed", ResolvedAt: "bad"}}, ""},
+		{issueAttributes{Status: "resolved", Coordinates: []coordinate{{State: "open"}}, Resolution: exactFix}, ""},
+		{issueAttributes{Status: "open", Resolution: exactFix}, ""},
+		{issueAttributes{Status: "resolved"}, ""},
+		{issueAttributes{Ignored: true}, ""},
 	} {
-		if got := explicitlyFixed(tc.attrs); got != tc.want {
-			t.Errorf("explicitlyFixed(%+v) = %t, want %t", tc.attrs, got, tc.want)
+		if got := reportedResolutionType(tc.attrs); got != tc.want {
+			t.Errorf("reportedResolutionType(%+v) = %q, want %q", tc.attrs, got, tc.want)
 		}
 	}
 }
