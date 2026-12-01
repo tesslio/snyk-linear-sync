@@ -729,8 +729,12 @@ must not retry a failed or unverified write attempt automatically. The
 follow-up itself never opens, reads or publishes the source cache.
 
 Selection is by explicit project and idle workflow state on the remediation
-team, plus an unambiguous `snyk-remediation-id` marker naming a managed source
-issue. A missing project or an absent finding is not proof of resolution.
+team in project mode. Across-teams mode instead finds issues by a marker
+filter and exact idle state name. It checks the complete, unambiguous marker
+in the issue, then validates the idle and completed states within that
+issue's own team; it never uses a destination from another team. Teams
+without a verified pair are skipped, and the source team remains excluded.
+Both modes require the marker to name a managed source issue. A missing project or an absent finding is not proof of resolution.
 Close only with a unique exact fixed record from a fresh Snyk snapshot
 of an active project. Ignore status is not proof of a fix. An already retired source may instead have a unique
 active open replacement by the existing project-independent identity and
@@ -741,5 +745,6 @@ unverified write the pass stops; it does not retry or claim completion.
 Delegation is protective by default. A caller may name one app-user ID for
 fixed findings only. Immediately before writing, require a complete session
 connection with at least one matching terminal session and no nonterminal or
-unknown sessions. An inaccessible session read fails closed. The allowed idle
+unknown sessions. Across-teams mode also checks undelegated issues for
+active sessions and skips a ticket if that read fails. The allowed idle
 state must not be one in which work starts automatically.

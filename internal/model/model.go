@@ -502,9 +502,9 @@ func (i ExistingIssue) HasLabel(name string) bool {
 // RemediationIssue contains only the fields that govern a narrow follow-up
 // mutation. The immutable state allowlist is supplied by the operator.
 type RemediationIssue struct {
-	DelegateID                                                        string
-	ID, Description, ProjectID, TeamID, StateID, StateType, UpdatedAt string
-	Protected                                                         bool
+	DelegateID                                                                   string
+	ID, Description, ProjectID, TeamID, StateID, StateType, StateName, UpdatedAt string
+	Protected                                                                    bool
 }
 
 var remediationMarker = regexp.MustCompile(`<!-- snyk-remediation-id:\s*([A-Z][A-Z0-9]*-\d+)\s*-->`)
