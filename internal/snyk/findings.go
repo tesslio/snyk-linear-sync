@@ -150,8 +150,9 @@ type sourcePosition struct {
 }
 
 type resolution struct {
-	Type    string `json:"type"`
-	Details string `json:"details"`
+	Type       string `json:"type"`
+	Details    string `json:"details"`
+	ResolvedAt string `json:"resolved_at"`
 }
 
 type issueRelationships struct {
@@ -537,7 +538,7 @@ func (c *Client) findingFromIssue(
 		IssueURL:              c.issueUIURL(orgSlug, projectID, urlKey),
 		IssueAPIURL:           c.issueAPIURL(issue.ID),
 		Status:                mapStatus(issue.Attributes, ignoreMeta.ExpiresAt, ignoreMeta.DisregardIfFixable),
-		ExplicitlyFixed:       explicitlyFixed(issue.Attributes),
+		ResolutionType:        reportedResolutionType(issue.Attributes),
 		IntroducedThrough:     introducedThrough(issue.Attributes.Coordinates),
 		SourceFile:            source.File,
 		SourceCommitID:        source.CommitID,
@@ -1664,10 +1665,25 @@ func issueResolved(issue issueAttributes) bool {
 	return status == "resolved" || status == "fixed" || coordinateResolved(issue.Coordinates) || strings.ToLower(issue.Resolution.Type) == "fixed"
 }
 
-// explicitlyFixed is stricter than issueResolved: a generic terminal status
-// or resolved coordinates alone do not say why a finding went away.
-func explicitlyFixed(issue issueAttributes) bool {
-	return strings.EqualFold(issue.Status, "fixed") || strings.EqualFold(issue.Resolution.Type, "fixed")
+// reportedResolutionType follows the REST Issues resolution schema. This is
+// stricter than issueResolved, which still controls source state transitions.
+func reportedResolutionType(issue issueAttributes) string {
+	if !strings.EqualFold(issue.Status, "resolved") || parseIssueTimestamp(issue.Resolution.ResolvedAt).IsZero() {
+		return ""
+	}
+	for _, coord := range issue.Coordinates {
+		if strings.EqualFold(coord.State, "open") {
+			return ""
+		}
+	}
+	switch strings.ToLower(issue.Resolution.Type) {
+	case "fixed":
+		return "fixed"
+	case "disappeared":
+		return "disappeared"
+	default:
+		return ""
+	}
 }
 
 func mapStatus(issue issueAttributes, ignoreExpiresAt time.Time, disregardIfFixable bool) model.FindingStatus {
