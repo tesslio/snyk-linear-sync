@@ -184,6 +184,23 @@ func TestMapStatusDisregardIfFixableTakesPrecedenceOverExpiry(t *testing.T) {
 	}
 }
 
+func TestExplicitlyFixedRequiresPositiveSnykEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		attrs issueAttributes
+		want  bool
+	}{
+		{issueAttributes{Status: "fixed"}, true},
+		{issueAttributes{Status: "resolved", Resolution: resolution{Type: "fixed"}}, true},
+		{issueAttributes{Status: "resolved", Resolution: resolution{Type: "disappeared"}}, false},
+		{issueAttributes{Status: "resolved"}, false},
+		{issueAttributes{Ignored: true}, false},
+	} {
+		if got := explicitlyFixed(tc.attrs); got != tc.want {
+			t.Errorf("explicitlyFixed(%+v) = %t, want %t", tc.attrs, got, tc.want)
+		}
+	}
+}
+
 func TestMapStatusResolvedIgnoredWithExpiryIsFixed(t *testing.T) {
 	// A finding Snyk reports as resolved must be terminal even when it still
 	// carries an ignore with an expiry. Without the resolved-first check this
