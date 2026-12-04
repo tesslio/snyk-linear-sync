@@ -837,35 +837,51 @@ func TestDesiredIssueDueDateUsesUpdatedOnReusedIssueID(t *testing.T) {
 	}
 }
 
-// TestDesiredIssueDueDateRedetectionWindowIgnoresConfiguredSLA verifies that
-// the re-detection window does not follow the configured SLA. With a 60-day
-// medium SLA, a finding whose updated_at is 50 days past created_at must still
-// be dated from updated_at; dating it from created_at would move its due date
-// earlier than the one the 45-day window gave it.
-func TestDesiredIssueDueDateRedetectionWindowIgnoresConfiguredSLA(t *testing.T) {
-	cfg := config.Config{
-		Linear: config.LinearConfig{
-			Due: config.DueDateConfig{MediumDays: 60},
-		},
+// TestDesiredIssueDueDateRedetectionWindow verifies that the re-detection
+// window is the configured SLA capped at the shipped default, so that
+// lengthening an SLA does not drop a finding out of the rule and date it from
+// the older created_at, and a shorter custom SLA keeps its own window.
+func TestDesiredIssueDueDateRedetectionWindow(t *testing.T) {
+	tests := []struct {
+		name       string
+		mediumDays int
+		updatedAt  time.Time
+		want       string
+		fallback   bool
+	}{
+		// 50 days past created_at exceeds the 45-day cap.
+		{"longer SLA is capped", 60, time.Date(2026, time.February, 20, 0, 0, 0, 0, time.UTC), "2026-04-21", true},
+		// 40 days past created_at exceeds a 30-day custom SLA.
+		{"shorter SLA is its own window", 30, time.Date(2026, time.February, 10, 0, 0, 0, 0, time.UTC), "2026-03-12", true},
+		// 40 days past created_at is within the 45-day cap.
+		{"within window uses creation", 60, time.Date(2026, time.February, 10, 0, 0, 0, 0, time.UTC), "2026-03-02", false},
 	}
-	finding := model.Finding{
-		Fingerprint: "snyk:project-a:issue-1:src/file.py",
-		SnykIssueID: "issue-1",
-		ProjectName: "Project A",
-		Severity:    "medium",
-		Status:      model.FindingOpen,
-		CreatedAt:   time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC),
-		UpdatedAt:   time.Date(2026, time.February, 20, 0, 0, 0, 0, time.UTC),
-	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{
+				Linear: config.LinearConfig{
+					Due: config.DueDateConfig{MediumDays: tc.mediumDays},
+				},
+			}
+			finding := model.Finding{
+				Fingerprint: "snyk:project-a:issue-1:src/file.py",
+				SnykIssueID: "issue-1",
+				ProjectName: "Project A",
+				Severity:    "medium",
+				Status:      model.FindingOpen,
+				CreatedAt:   time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC),
+				UpdatedAt:   tc.updatedAt,
+			}
 
-	desired := desiredIssue(cfg, finding)
+			desired := desiredIssue(cfg, finding)
 
-	// February 20 + 60 days = April 21
-	if want := "2026-04-21"; desired.DueDate != want {
-		t.Fatalf("desired due date = %q, want %q (SLA from updated_at)", desired.DueDate, want)
-	}
-	if !desired.DueDateUsedUpdatedAtFallback {
-		t.Fatal("DueDateUsedUpdatedAtFallback = false, want true")
+			if desired.DueDate != tc.want {
+				t.Fatalf("desired due date = %q, want %q", desired.DueDate, tc.want)
+			}
+			if desired.DueDateUsedUpdatedAtFallback != tc.fallback {
+				t.Fatalf("DueDateUsedUpdatedAtFallback = %v, want %v", desired.DueDateUsedUpdatedAtFallback, tc.fallback)
+			}
+		})
 	}
 }
 

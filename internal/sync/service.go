@@ -1844,7 +1844,7 @@ func issueDueDate(dueCfg config.DueDateConfig, finding model.Finding) (effective
 		// updated_at by a day or two, and avoids daily churn: once
 		// updated_at stabilizes, the due date is stable too.
 		if !finding.UpdatedAt.IsZero() {
-			windowDays := redetectionWindowDays(finding.Severity)
+			windowDays := redetectionWindowDays(dueCfg, finding.Severity)
 			updatedAtUTC := finding.UpdatedAt.UTC()
 			if windowDays > 0 && updatedAtUTC.Sub(createdAtUTC) > time.Duration(windowDays)*24*time.Hour {
 				baseDate = time.Date(updatedAtUTC.Year(), updatedAtUTC.Month(), updatedAtUTC.Day(), 0, 0, 0, 0, time.UTC)
@@ -1869,23 +1869,24 @@ func utcDate(t time.Time) time.Time {
 
 // redetectionWindowDays returns how many days updated_at must run past
 // created_at before issueDueDate treats the finding as a reused issue ID, or
-// 0 if the severity is unknown. The windows are fixed rather than taken from
-// the configured SLA: lengthening an SLA would otherwise stop the rule from
-// covering findings it already covers, and their due dates would move from
-// updated_at back to the older created_at, which is earlier.
-func redetectionWindowDays(severity string) int {
+// 0 if the severity is unknown. The window is the configured SLA, capped at
+// the default SLA the rule shipped with (15/30/45/90 days). Without the cap,
+// lengthening an SLA would stop the rule from covering findings it already
+// covers, and their due dates would move from updated_at back to the older
+// created_at, which is earlier.
+func redetectionWindowDays(dueCfg config.DueDateConfig, severity string) int {
+	var maxDays int
 	switch issuePriority(severity) {
 	case 1:
-		return 15
+		maxDays = 15
 	case 2:
-		return 30
+		maxDays = 30
 	case 3:
-		return 45
+		maxDays = 45
 	case 4:
-		return 90
-	default:
-		return 0
+		maxDays = 90
 	}
+	return min(severitySLADays(dueCfg, severity), maxDays)
 }
 
 // severitySLADays returns the SLA day count for a given severity, or 0 if
