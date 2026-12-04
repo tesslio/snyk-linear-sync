@@ -604,12 +604,14 @@ Default due date offsets:
 
 - critical -> 15 days
 - high -> 30 days
-- medium -> 45 days
+- medium -> 60 days
 - low -> 90 days
 
 The base date is normally the Snyk issue `created_at` timestamp. For temporarily ignored issues, the base date is the ignore expiry date, so the due date extends to the normal severity SLA calculated from when the ignore expires. That stays true after the ignore has lapsed, and after Snyk's v1 ignores endpoint has stopped returning the expired record: the sync remembers the expiry in its cache (see [Cache Behavior](#cache-behavior)), so the due date does not regress to `created_at` + SLA.
 
 Issues ignored "until fix is available" have no due date. The SLA clock is paused while the issue is blocked on an upstream fix. When a fix becomes available, Snyk flips `ignored=false`; the sync records the day it first sees that, and the due date is that day + severity offset from then on, so it is the same on every later run. An ignore of this kind that reaches its own expiry with no fix is dated from the expiry, like any expired snooze, and the change comment names the ignore expiry rather than fix availability. A revoked ignore until fix available is dated like a fix arrival.
+
+Snyk reuses an issue ID when the same problem type reappears on different code, so `created_at` can predate the current occurrence by months. When `updated_at` is more than a fixed re-detection window past `created_at` (critical 15, high 30, medium 45, low 90 days), the base is `updated_at` instead, and once the ticket has a due date the sync keeps it rather than following later `updated_at` bumps. The windows do not follow `LINEAR_DUE_DAYS_*`, so lengthening an SLA never moves a re-detected finding's due date back to the earlier `created_at` base.
 
 All bases are UTC calendar dates, whatever the host's time zone.
 

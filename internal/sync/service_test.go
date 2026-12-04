@@ -837,6 +837,38 @@ func TestDesiredIssueDueDateUsesUpdatedOnReusedIssueID(t *testing.T) {
 	}
 }
 
+// TestDesiredIssueDueDateRedetectionWindowIgnoresConfiguredSLA verifies that
+// the re-detection window does not follow the configured SLA. With a 60-day
+// medium SLA, a finding whose updated_at is 50 days past created_at must still
+// be dated from updated_at; dating it from created_at would move its due date
+// earlier than the one the 45-day window gave it.
+func TestDesiredIssueDueDateRedetectionWindowIgnoresConfiguredSLA(t *testing.T) {
+	cfg := config.Config{
+		Linear: config.LinearConfig{
+			Due: config.DueDateConfig{MediumDays: 60},
+		},
+	}
+	finding := model.Finding{
+		Fingerprint: "snyk:project-a:issue-1:src/file.py",
+		SnykIssueID: "issue-1",
+		ProjectName: "Project A",
+		Severity:    "medium",
+		Status:      model.FindingOpen,
+		CreatedAt:   time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC),
+		UpdatedAt:   time.Date(2026, time.February, 20, 0, 0, 0, 0, time.UTC),
+	}
+
+	desired := desiredIssue(cfg, finding)
+
+	// February 20 + 60 days = April 21
+	if want := "2026-04-21"; desired.DueDate != want {
+		t.Fatalf("desired due date = %q, want %q (SLA from updated_at)", desired.DueDate, want)
+	}
+	if !desired.DueDateUsedUpdatedAtFallback {
+		t.Fatal("DueDateUsedUpdatedAtFallback = false, want true")
+	}
+}
+
 // TestDesiredIssueDueDateDoesNotUseUpdatedAtForRecentIssue verifies that
 // when updated_at is close to created_at (within the SLA window), the SLA
 // clock uses created_at as before. This avoids false positives from routine
