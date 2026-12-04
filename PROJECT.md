@@ -293,13 +293,15 @@ Due dates are normally derived from the Snyk issue creation timestamp, not from 
 
 Issues ignored "until fix is available" have no due date. The SLA clock is paused while the issue is blocked on an upstream fix. When a fix becomes available, Snyk flips `ignored=false`; the sync records the day it first saw that in its ignore memory, and from then on the due date is that day + severity offset ("fix availability"), so every run computes the same date. An ignore of this kind that reaches its own expiry with no fix is treated as an expired snooze: the expiry stays the base and the reason says so. A revoked ignore until fix available is dated the same way as a fix arrival, from the day the sync first saw it un-ignored.
 
+A finding whose `updated_at` is more than a re-detection window past `created_at` is treated as a reused Snyk issue ID and dated from `updated_at`; an existing ticket keeps its due date after that, so routine re-scans do not move it. The window is the severity's SLA offset capped at the defaults the rule shipped with (critical 15, high 30, medium 45, low 90 days). Without the cap, lengthening an SLA would drop findings out of the rule and date them from the older `created_at`, moving their due dates earlier.
+
 Every base is taken as a UTC calendar date, so the result does not depend on the host's time zone.
 
 Default offsets:
 
 - critical: 15 days
 - high: 30 days
-- medium: 45 days
+- medium: 60 days
 - low: 90 days
 
 ## Performance Model
