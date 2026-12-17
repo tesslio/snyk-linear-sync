@@ -987,12 +987,12 @@ func (s *Service) Run(ctx context.Context) (result RunResult, runErr error) {
 		} else {
 			s.logger.Info("reviewed reconciliation matched; executing buffered operations")
 		}
-		for _, j := range prepared {
+		for i, j := range prepared {
 			if err := runCtx.Err(); err != nil {
 				return result, err
 			}
 			if bound != nil {
-				if err := bound.verify(prepared); err != nil {
+				if err := bound.verifyJob(prepared, i); err != nil {
 					return result, err
 				}
 				bound.result.Status = "partial_or_uncertain"

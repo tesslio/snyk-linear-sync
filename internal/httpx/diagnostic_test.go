@@ -20,6 +20,9 @@ func diagnostics(t *testing.T, logs *bytes.Buffer) []diagnostic.Record {
 	t.Helper()
 	var records []diagnostic.Record
 	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+		if line == "" {
+			continue
+		}
 		var row struct {
 			Diagnostic string `json:"diagnostic_json"`
 		}
@@ -157,7 +160,7 @@ func TestDiagnosticsPreserveSuccessfulReplayAndUnreplayableRequests(t *testing.T
 		replayable             bool
 		wantCalls, wantRecords int
 	}{
-		{"existing-success-rate-limit-policy", 200, true, 5, 0},
+		{"success-spending-last-of-quota-is-final", 200, true, 1, 0},
 		{"unreplayable-503", 503, false, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

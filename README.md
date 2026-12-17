@@ -318,7 +318,7 @@ CI enforces all of these: `gofmt -l`, `go fix` + `git diff --exit-code`,
 - Keeps the Snyk REST API link as a secondary reference.
 - Includes repository, project reference, target file, and source location details when Snyk provides them.
 - Batches Linear create and update mutations to reduce request pressure.
-- Retries and backs off on Linear rate limiting.
+- Paces itself on Linear's request, complexity and endpoint quotas, waiting for each announced reset. A create or update Linear refused for its rate limit, with every error carrying the `RATELIMITED` code and no data returned, is sent again after the reset; any other failed mutation is never resent.
 - Normalizes common Linear markdown rewrites when comparing descriptions so steady-state runs do not churn, and ignores the scanned commit and line numbers of Snyk Code findings, so a rescan that changes nothing else does not rewrite every ticket of the repository. The commit and line links on a ticket are refreshed when anything else about its finding changes.
 
 ## Linear Permissions
@@ -745,7 +745,7 @@ are created exclusively with mode `0600`:
 
 - `PATH` (the `--plan-json` file): complete v2 reconciliation intent from one validated fresh Snyk
   load, one Linear planning load and complete required reopen history. The exact
-  file, including its trailing newline, must fit within 32 MiB before dispatch. This file remains
+  file, including its trailing newline, must fit within 256 MiB before dispatch. This file remains
   an unattempted plan, not an execution receipt.
 - `PATH.receipts/attempt.json`: schema version `1`, status `attempt_started`, `started_at`, exact
   file-byte `plan_sha256`, full buffered-payload `jobs_sha256`, `creates`,
