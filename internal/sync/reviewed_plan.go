@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-const maxReviewedPlanBytes = 64 << 20
+const maxReviewedPlanBytes = 256 << 20
 
 // readReviewedPlan binds one immutable read to an independently accepted digest.
 // A v1 or v2 plan commits to reconciliation decisions, not resolved API payloads.

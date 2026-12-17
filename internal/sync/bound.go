@@ -13,7 +13,7 @@ import (
 	"github.com/tesslio/snyk-linear-sync/internal/model"
 )
 
-const maxBoundPlanBytes = 32 << 20
+const maxBoundPlanBytes = 256 << 20
 const maxBoundReceiptBytes = 4096
 
 // BoundAttempt contains hashes and aggregate limits, never raw source payloads.
@@ -80,6 +80,9 @@ type boundRun struct {
 	attempt                 BoundAttempt
 	result                  BoundResult
 	planBytes, attemptBytes []byte
+	// jobDigests holds each bound job's own payload digest, so the job about
+	// to be sent can be checked against its binding without rehashing them all.
+	jobDigests []string
 }
 
 // Require a physical path and a private parent. Keep a directory handle for all
@@ -206,18 +209,24 @@ func (b *boundRun) write(name string, value any) ([]byte, error) {
 	return data, errors.Join(syncErr, closeErr)
 }
 
+// boundJobPayload is a job's explicit full-payload representation; job itself
+// has private fields.
+type boundJobPayload struct {
+	Kind    jobKind
+	Creates []model.DesiredIssue
+	Updates []model.IssueUpdate
+}
+
 func boundJobsDigest(jobs []job) (string, error) {
-	// job has private fields; marshal an explicit full-payload representation.
-	type payload struct {
-		Kind    jobKind
-		Creates []model.DesiredIssue
-		Updates []model.IssueUpdate
-	}
-	values := make([]payload, 0, len(jobs))
+	values := make([]boundJobPayload, 0, len(jobs))
 	for _, j := range jobs {
-		values = append(values, payload{j.kind, j.desiredBatch, j.updateBatch})
+		values = append(values, boundJobPayload{j.kind, j.desiredBatch, j.updateBatch})
 	}
 	return planDigest(values)
+}
+
+func boundJobDigest(j job) (string, error) {
+	return planDigest(boundJobPayload{j.kind, j.desiredBatch, j.updateBatch})
 }
 
 func (b *boundRun) bind(cfg config.Config, plan *ReconciliationPlan, jobs []job) error {
@@ -265,6 +274,12 @@ func (b *boundRun) bind(cfg config.Config, plan *ReconciliationPlan, jobs []job)
 	digest, err := boundJobsDigest(jobs)
 	if err != nil {
 		return err
+	}
+	b.jobDigests = make([]string, len(jobs))
+	for i, j := range jobs {
+		if b.jobDigests[i], err = boundJobDigest(j); err != nil {
+			return err
+		}
 	}
 	b.planBytes, err = b.write("plan.json", plan)
 	if err != nil {
@@ -331,6 +346,35 @@ func validateBoundJobs(plan *ReconciliationPlan, jobs []job) error {
 }
 
 func (b *boundRun) verify(jobs []job) error {
+	if err := b.verifyArtifacts(); err != nil {
+		return err
+	}
+	digest, err := boundJobsDigest(jobs)
+	if err != nil || digest != b.attempt.JobsSHA256 {
+		return errors.New("bound job payload changed")
+	}
+	return nil
+}
+
+// verifyJob is verify for the dispatch of jobs[i]: it checks the bound
+// artifacts and that job's own payload, so checking before every batch stays
+// linear in the plan size. verify still checks the whole buffer once bound and
+// again once dispatch ends.
+func (b *boundRun) verifyJob(jobs []job, i int) error {
+	if err := b.verifyArtifacts(); err != nil {
+		return err
+	}
+	if len(jobs) != len(b.jobDigests) || i < 0 || i >= len(jobs) {
+		return errors.New("bound job payload changed")
+	}
+	digest, err := boundJobDigest(jobs[i])
+	if err != nil || digest != b.jobDigests[i] {
+		return errors.New("bound job payload changed")
+	}
+	return nil
+}
+
+func (b *boundRun) verifyArtifacts() error {
 	if err := b.unchanged(); err != nil {
 		return err
 	}
@@ -355,10 +399,6 @@ func (b *boundRun) verify(jobs []job) error {
 		if readErr != nil || closeErr != nil || string(data) != string(artifact.data) {
 			return errors.New("bound artifact changed")
 		}
-	}
-	digest, err := boundJobsDigest(jobs)
-	if err != nil || digest != b.attempt.JobsSHA256 {
-		return errors.New("bound job payload changed")
 	}
 	return nil
 }

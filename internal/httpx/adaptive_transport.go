@@ -99,6 +99,14 @@ func (t *AdaptiveTransport) RoundTrip(req *http.Request) (response *http.Respons
 
 		if RetriesDisabled(req.Context()) || !canRetry(req) || attempt >= 4 {
 			evidence.RetryExhausted = new(!RetriesDisabled(req.Context()) && canRetry(req) && attempt >= 4)
+			// The caller decides whether to send this request again. Record the
+			// cooldown a rate-limit refusal announced only in Retry-After, so the
+			// caller and every other request wait for it too.
+			if isRequestRateLimitedResponse(resp) && resp.Header.Get("Retry-After") != "" {
+				if _, limited := requestLimitDelay(resp.Header); !limited {
+					t.noteBlock(retryAfter(resp.Header, attempt))
+				}
+			}
 			return resp, nil
 		}
 
@@ -205,6 +213,11 @@ func isRequestRateLimitedResponse(resp *http.Response) bool {
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return true
 	}
+	// A successful response that spent the last of a quota is still a
+	// success: the exhausted window only delays the next request.
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return false
+	}
 
 	_, limited := requestLimitDelay(resp.Header)
 	return limited
@@ -226,17 +239,51 @@ func retryAfter(header http.Header, attempt int) time.Duration {
 	return time.Duration(math.Pow(2, float64(attempt))) * defaultBackoff
 }
 
+// BlockedUntil reports when the latest exhausted rate-limit window that a
+// response reported ends. It is the zero time when no window is exhausted.
+// Callers that must wait out a rejection use it to sleep until the reset the
+// server announced rather than guessing with a short fixed backoff.
+func (t *AdaptiveTransport) BlockedUntil() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.blockedUntil
+}
+
+// rateLimitBudgets are the header prefixes of the quotas a response may report.
+// Linear reports a request quota and a complexity quota for every API key, and
+// may report an endpoint-specific request quota; exhausting any one of them
+// rejects the next request until its window resets.
+var rateLimitBudgets = []string{
+	"X-RateLimit-Requests",
+	"X-RateLimit-Complexity",
+	"X-RateLimit-Endpoint-Requests",
+}
+
+// requestLimitDelay reports whether any reported quota is exhausted and, if
+// so, how long until the latest of the exhausted windows resets.
 func requestLimitDelay(header http.Header) (time.Duration, bool) {
 	if header == nil {
 		return 0, false
 	}
 
-	remaining, err := strconv.ParseInt(header.Get("X-RateLimit-Requests-Remaining"), 10, 64)
+	var delay time.Duration
+	limited := false
+	for _, budget := range rateLimitBudgets {
+		if budgetDelay, exhausted := budgetLimitDelay(header, budget); exhausted {
+			limited = true
+			delay = max(delay, budgetDelay)
+		}
+	}
+	return delay, limited
+}
+
+func budgetLimitDelay(header http.Header, budget string) (time.Duration, bool) {
+	remaining, err := strconv.ParseInt(header.Get(budget+"-Remaining"), 10, 64)
 	if err != nil || remaining > 0 {
 		return 0, false
 	}
 
-	resetRaw := header.Get("X-RateLimit-Requests-Reset")
+	resetRaw := header.Get(budget + "-Reset")
 	if resetRaw == "" {
 		return defaultBackoff, true
 	}

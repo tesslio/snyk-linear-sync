@@ -279,7 +279,7 @@ func TestBoundCacheFailureCannotClaimSuccess(t *testing.T) {
 }
 
 func TestBoundReceiptsRejectTamperingAndUnsafePaths(t *testing.T) {
-	for _, kind := range []string{"plan", "attempt", "jobs", "directory", "symlink-plan", "existing-result"} {
+	for _, kind := range []string{"plan", "attempt", "jobs", "job-count", "directory", "symlink-plan", "existing-result"} {
 		t.Run(kind, func(t *testing.T) {
 			cfg := boundCfg(t)
 			b, err := reserveBoundRun(cfg.PlanJSON)
@@ -310,6 +310,8 @@ func TestBoundReceiptsRejectTamperingAndUnsafePaths(t *testing.T) {
 				}
 			case "jobs":
 				jobs[0].desiredBatch[0].Title = "tampered"
+			case "job-count":
+				jobs = append(jobs, jobs[0])
 			case "directory":
 				if err := os.Chmod(boundDir(cfg), 0755); err != nil {
 					t.Fatal(err)
@@ -333,6 +335,9 @@ func TestBoundReceiptsRejectTamperingAndUnsafePaths(t *testing.T) {
 			}
 			if err := b.verify(jobs); err == nil {
 				t.Fatal("accepted tampering")
+			}
+			if err := b.verifyJob(jobs, 0); err == nil {
+				t.Fatal("dispatch check accepted tampering")
 			}
 		})
 	}
@@ -790,8 +795,7 @@ func TestBoundExactAndMultipleLimits(t *testing.T) {
 				}
 				return
 			}
-			var limitErr *BoundLimitError
-			if !errors.As(err, &limitErr) {
+			if _, ok := errors.AsType[*BoundLimitError](err); !ok {
 				t.Fatalf("missing refusal: %v", err)
 			}
 			refusal := readBound[BoundRefusal](t, cfg, "refusal.json")
@@ -874,8 +878,7 @@ func TestBoundRefusalRequiresValidEvidenceAndExclusiveArtifact(t *testing.T) {
 				t.Fatal("invalid evidence bound")
 			}
 			if kind == "negative-summary" || kind == "wrong-summary" || kind == "missing-job" {
-				var limitErr *BoundLimitError
-				if errors.As(err, &limitErr) {
+				if _, ok := errors.AsType[*BoundLimitError](err); ok {
 					t.Fatal("malformed evidence misreported as limits")
 				}
 				if _, err := os.Stat(refusalPath); !os.IsNotExist(err) {

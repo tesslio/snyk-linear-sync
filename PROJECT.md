@@ -313,7 +313,17 @@ It uses:
 - concurrent Snyk and Linear snapshot loading
 - worker-based reconciliation
 - batched Linear mutations
-- rate-limit backoff
+- rate-limit pacing: every quota Linear reports (requests, complexity and
+  endpoint requests) is read from each response, and once one is spent the next
+  request waits for its announced reset. A request Linear refuses for its rate
+  limit waits for the reset (or its `Retry-After`) and is sent again, never past
+  the run's deadline; the client's own waits for one operation are capped at
+  two hours. A request sent without retries (every create, and every mutation
+  of a bound or reviewed run) is sent again only when Linear's answer proves it
+  refused the whole request: every error carries the `RATELIMITED` code and no
+  data came back. Any other failure of such a request stays uncertain and is
+  never resent. Ordinary runs keep retrying failed update batches one update
+  at a time, as before.
 - SQLite caching
 
 The cache is critical for steady-state performance. A healthy steady-state run should do little or no work when nothing has changed.
@@ -579,7 +589,10 @@ plan-file SHA-256 after binding and before dispatch. Raw source snapshots and
 payloads remain in memory. Receipt paths cannot overwrite existing attempts or
 follow symlinks, and retained directory handles prevent renamed parents from
 redirecting receipt writes. Artifact and payload tampering is checked before
-dispatch. The operator controls and protects the private parent against
+dispatch: the whole buffer once bound and again once dispatch ends, and before
+each batch the artifacts plus that batch's own payload against a per-job digest
+taken at binding, so the check stays linear in the plan size. A bound plan file
+may be up to 256 MiB, enough for tens of thousands of creates. The operator controls and protects the private parent against
 concurrent modification; receipts are local evidence, not signatures.
 
 A validated plan and matching buffered jobs that exceed any limit instead
