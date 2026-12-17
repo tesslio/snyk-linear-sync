@@ -99,6 +99,14 @@ func (t *AdaptiveTransport) RoundTrip(req *http.Request) (response *http.Respons
 
 		if RetriesDisabled(req.Context()) || !canRetry(req) || attempt >= 4 {
 			evidence.RetryExhausted = new(!RetriesDisabled(req.Context()) && canRetry(req) && attempt >= 4)
+			// The caller decides whether to send this request again. Record the
+			// cooldown a rate-limit refusal announced only in Retry-After, so the
+			// caller and every other request wait for it too.
+			if isRequestRateLimitedResponse(resp) && resp.Header.Get("Retry-After") != "" {
+				if _, limited := requestLimitDelay(resp.Header); !limited {
+					t.noteBlock(retryAfter(resp.Header, attempt))
+				}
+			}
 			return resp, nil
 		}
 

@@ -318,7 +318,7 @@ CI enforces all of these: `gofmt -l`, `go fix` + `git diff --exit-code`,
 - Keeps the Snyk REST API link as a secondary reference.
 - Includes repository, project reference, target file, and source location details when Snyk provides them.
 - Batches Linear create and update mutations to reduce request pressure.
-- Paces itself on Linear's request, complexity and endpoint quotas, waiting for each announced reset. A create or update Linear refused for its rate limit, with every error carrying the `RATELIMITED` code and no data returned, is sent again after the reset; any other failed mutation is never resent.
+- Paces itself on Linear's request, complexity and endpoint quotas, waiting for each announced reset. A create Linear refused for its rate limit, with every error carrying the `RATELIMITED` code and no data returned, is sent again after the reset; any other failed create is never resent, and in bound and reviewed runs no other failed mutation is resent either.
 - Normalizes common Linear markdown rewrites when comparing descriptions so steady-state runs do not churn, and ignores the scanned commit and line numbers of Snyk Code findings, so a rescan that changes nothing else does not rewrite every ticket of the repository. The commit and line links on a ticket are refreshed when anything else about its finding changes.
 
 ## Linear Permissions

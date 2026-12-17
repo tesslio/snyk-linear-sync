@@ -316,11 +316,14 @@ It uses:
 - rate-limit pacing: every quota Linear reports (requests, complexity and
   endpoint requests) is read from each response, and once one is spent the next
   request waits for its announced reset. A request Linear refuses for its rate
-  limit waits for the reset and is sent again, for up to two hours in total and
-  never past the run's deadline. A mutation is sent again only when Linear's
-  answer proves it refused the whole request: every error carries the
-  `RATELIMITED` code and no data came back. Any other failed mutation stays
-  uncertain and is never resent.
+  limit waits for the reset (or its `Retry-After`) and is sent again, never past
+  the run's deadline; the client's own waits for one operation are capped at
+  two hours. A request sent without retries (every create, and every mutation
+  of a bound or reviewed run) is sent again only when Linear's answer proves it
+  refused the whole request: every error carries the `RATELIMITED` code and no
+  data came back. Any other failure of such a request stays uncertain and is
+  never resent. Ordinary runs keep retrying failed update batches one update
+  at a time, as before.
 - SQLite caching
 
 The cache is critical for steady-state performance. A healthy steady-state run should do little or no work when nothing has changed.

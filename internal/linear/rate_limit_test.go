@@ -143,3 +143,21 @@ func TestExhaustedComplexityQuotaDelaysTheNextRequest(t *testing.T) {
 		t.Fatalf("next request after %s, want the complexity reset", wait)
 	}
 }
+
+func TestCreateRefusalWithOnlyRetryAfterWaitsForIt(t *testing.T) {
+	script := &scriptedLinear{replies: []scriptedReply{
+		{http.StatusTooManyRequests, map[string]string{"Retry-After": "1"}, refusedBody},
+		{http.StatusOK, nil, createdBody},
+	}}
+	client := rateLimitedClient(t, script)
+	if _, err := client.CreateIssues(httpx.WithoutRetries(t.Context()), []model.DesiredIssue{{State: model.StateTodo}}); err != nil {
+		t.Fatal(err)
+	}
+	calls := script.calls()
+	if len(calls) != 2 {
+		t.Fatalf("calls=%d", len(calls))
+	}
+	if wait := calls[1].Sub(calls[0]); wait < 900*time.Millisecond || wait > 4*time.Second {
+		t.Fatalf("resent after %s, want the Retry-After cooldown", wait)
+	}
+}
