@@ -46,6 +46,12 @@ func NewAdaptiveTransport(name string, maxConcurrent int, logger *slog.Logger, b
 }
 
 func (t *AdaptiveTransport) RoundTrip(req *http.Request) (response *http.Response, failure error) {
+	originalHandedOff := false
+	defer func() {
+		if req.Body != nil && !originalHandedOff {
+			_ = req.Body.Close()
+		}
+	}()
 	start := time.Now()
 	evidence := diagnostic.Request(t.name, req)
 	evidence.Phase = "transport"
@@ -83,6 +89,11 @@ func (t *AdaptiveTransport) RoundTrip(req *http.Request) (response *http.Respons
 			return nil, err
 		}
 
+		// Replayable requests use a fresh body; otherwise the base transport
+		// takes ownership of the original, including on error.
+		if req.GetBody == nil {
+			originalHandedOff = true
+		}
 		attempts++
 		resp, err := t.base.RoundTrip(currentReq)
 		if err != nil {
@@ -226,7 +237,7 @@ func isRequestRateLimitedResponse(resp *http.Response) bool {
 func retryAfter(header http.Header, attempt int) time.Duration {
 	raw := header.Get("Retry-After")
 	if raw != "" {
-		if seconds, err := strconv.Atoi(raw); err == nil && seconds > 0 {
+		if seconds, err := strconv.Atoi(raw); err == nil && seconds >= 0 {
 			return time.Duration(seconds) * time.Second
 		}
 		if when, err := http.ParseTime(raw); err == nil {
