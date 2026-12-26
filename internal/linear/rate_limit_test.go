@@ -25,18 +25,25 @@ type scriptedReply struct {
 
 // scriptedLinear serves the given replies in order, then repeats the last.
 type scriptedLinear struct {
-	mu      gosync.Mutex
-	replies []scriptedReply
-	arrived []time.Time
+	mu                   gosync.Mutex
+	replies              []scriptedReply
+	arrived              []time.Time
+	firstReplyResetAfter time.Duration
 }
 
 func (s *scriptedLinear) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
-	reply := s.replies[min(len(s.arrived), len(s.replies)-1)]
-	s.arrived = append(s.arrived, time.Now())
+	index := len(s.arrived)
+	reply := s.replies[min(index, len(s.replies)-1)]
+	arrival := time.Now()
+	s.arrived = append(s.arrived, arrival)
 	s.mu.Unlock()
 	for k, v := range reply.header {
 		w.Header().Set(k, v)
+	}
+	if index == 0 && s.firstReplyResetAfter > 0 {
+		reset := arrival.Add(s.firstReplyResetAfter).UnixMilli()
+		w.Header().Set("X-RateLimit-Requests-Reset", strconv.FormatInt(reset, 10))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(reply.status)
@@ -72,10 +79,11 @@ const (
 )
 
 func TestCreateRefusedForRateLimitIsSentAgainAfterReset(t *testing.T) {
+	const resetAfter = 300 * time.Millisecond
 	script := &scriptedLinear{replies: []scriptedReply{
-		{http.StatusTooManyRequests, map[string]string{"X-RateLimit-Requests-Remaining": "0", "X-RateLimit-Requests-Reset": resetIn(300 * time.Millisecond)}, refusedBody},
+		{http.StatusTooManyRequests, map[string]string{"X-RateLimit-Requests-Remaining": "0"}, refusedBody},
 		{http.StatusOK, nil, createdBody},
-	}}
+	}, firstReplyResetAfter: resetAfter}
 	client := rateLimitedClient(t, script)
 	outcomes, err := client.CreateIssues(httpx.WithoutRetries(t.Context()), []model.DesiredIssue{{State: model.StateTodo}})
 	if err != nil {
@@ -85,8 +93,9 @@ func TestCreateRefusedForRateLimitIsSentAgainAfterReset(t *testing.T) {
 	if len(calls) != 2 || !outcomes[0].Acknowledged || outcomes[0].ID != "issue-1" {
 		t.Fatalf("calls=%d outcomes=%+v", len(calls), outcomes)
 	}
-	if wait := calls[1].Sub(calls[0]); wait < 200*time.Millisecond || wait > 4*time.Second {
-		t.Fatalf("resent after %s, want the announced reset", wait)
+	reset := time.UnixMilli(calls[0].Add(resetAfter).UnixMilli())
+	if calls[1].Before(reset) {
+		t.Fatalf("resent %s before the announced reset", reset.Sub(calls[1]))
 	}
 }
 
