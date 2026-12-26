@@ -17,6 +17,7 @@ import (
 	snyksdk "github.com/pavel-snyk/snyk-sdk-go/v2/snyk"
 
 	"github.com/tesslio/snyk-linear-sync/internal/cache"
+	"github.com/tesslio/snyk-linear-sync/internal/diagnostic"
 	"github.com/tesslio/snyk-linear-sync/internal/model"
 )
 
@@ -149,8 +150,9 @@ type sourcePosition struct {
 }
 
 type resolution struct {
-	Type    string `json:"type"`
-	Details string `json:"details"`
+	Type       string `json:"type"`
+	Details    string `json:"details"`
+	ResolvedAt string `json:"resolved_at"`
 }
 
 type issueRelationships struct {
@@ -536,6 +538,7 @@ func (c *Client) findingFromIssue(
 		IssueURL:              c.issueUIURL(orgSlug, projectID, urlKey),
 		IssueAPIURL:           c.issueAPIURL(issue.ID),
 		Status:                mapStatus(issue.Attributes, ignoreMeta.ExpiresAt, ignoreMeta.DisregardIfFixable),
+		ResolutionType:        reportedResolutionType(issue.Attributes),
 		IntroducedThrough:     introducedThrough(issue.Attributes.Coordinates),
 		SourceFile:            source.File,
 		SourceCommitID:        source.CommitID,
@@ -1130,6 +1133,9 @@ func (c *Client) fetchProjectIgnoresWithRetry(ctx context.Context, projectID str
 
 		body, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		if readErr != nil {
+			diagnostic.ResponseReadFailure(c.logger, resp, readErr)
+		}
 		if c.requireFresh && readErr != nil {
 			return nil, fmt.Errorf("read complete Snyk ignores response: %w", readErr)
 		}
@@ -1166,11 +1172,13 @@ func (c *Client) fetchProjectIgnoresWithRetry(ctx context.Context, projectID str
 
 		if c.requireFresh {
 			if err := validateFreshIgnores(body); err != nil {
+				diagnostic.ResponseFailure(c.logger, resp, "invalid_response")
 				return nil, err
 			}
 		}
 		var attemptIgnores v1ProjectIgnores
 		if err := json.Unmarshal(body, &attemptIgnores); err != nil {
+			diagnostic.ResponseFailure(c.logger, resp, "invalid_response")
 			lastErr = fmt.Errorf("decode v1 ignores: %w", err)
 			lastErrNotFound = false
 			c.logger.Warn("v1 ignores decode failed, retrying",
@@ -1489,8 +1497,10 @@ func (c *Client) listProjects(ctx context.Context) ([]projectRef, error) {
 	opts := &snyksdk.ListProjectsOptions{}
 
 	for {
-		page, resp, err := c.sdk.Projects.List(ctx, c.orgID, opts)
+		start := time.Now()
+		page, resp, err := c.sdk.Projects.List(diagnostic.SDKContext(ctx), c.orgID, opts)
 		if err != nil {
+			diagnostic.Emit(c.logger, diagnostic.Record{Provider: "snyk", Stage: "snyk_sdk", Endpoint: "/rest/orgs/{org}/projects", Method: "GET", Phase: "operation", Scope: "sdk_call", Attempts: new(1), Family: diagnostic.Family(err)}, start)
 			return nil, fmt.Errorf("list Snyk projects: %w", err)
 		}
 
@@ -1653,6 +1663,27 @@ func parseIssueTimestamp(raw string) time.Time {
 func issueResolved(issue issueAttributes) bool {
 	status := strings.ToLower(issue.Status)
 	return status == "resolved" || status == "fixed" || coordinateResolved(issue.Coordinates) || strings.ToLower(issue.Resolution.Type) == "fixed"
+}
+
+// reportedResolutionType follows the REST Issues resolution schema. This is
+// stricter than issueResolved, which still controls source state transitions.
+func reportedResolutionType(issue issueAttributes) string {
+	if !strings.EqualFold(issue.Status, "resolved") || parseIssueTimestamp(issue.Resolution.ResolvedAt).IsZero() {
+		return ""
+	}
+	for _, coord := range issue.Coordinates {
+		if strings.EqualFold(coord.State, "open") {
+			return ""
+		}
+	}
+	switch strings.ToLower(issue.Resolution.Type) {
+	case "fixed":
+		return "fixed"
+	case "disappeared":
+		return "disappeared"
+	default:
+		return ""
+	}
 }
 
 func mapStatus(issue issueAttributes, ignoreExpiresAt time.Time, disregardIfFixable bool) model.FindingStatus {

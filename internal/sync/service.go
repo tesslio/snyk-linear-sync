@@ -550,6 +550,30 @@ func (s *Service) Run(ctx context.Context) (result RunResult, runErr error) {
 		}
 
 		if matched {
+			// Stamp a new closure, or retain the actual closure-time reason
+			// for an exact occurrence that remains terminal. A later
+			// observation does not explain why the ticket was first closed.
+			// Never backfill a reason onto an already-terminal ticket.
+			reason := reportedClosureReason(finding)
+			if isTerminalLinearState(existing, s.cfg.Linear.States) {
+				reason = ""
+				if !isNonTerminalModelState(desired.State) && existing.Fingerprint == finding.Fingerprint {
+					reason = existing.ClosedReason
+				}
+			}
+			if reason != "" {
+				identity := model.FindingIdentity(finding)
+				if finding.ProjectClusterUnknown {
+					identity = existing.Identity
+				}
+				desired.Description = upsertManagedMetadata(desired.Description, managedMetadata{
+					Fingerprint:   finding.Fingerprint,
+					Identity:      identity,
+					ManagedLabels: desired.ManagedLabels,
+					ClosedReason:  reason,
+				})
+			}
+
 			// A fix arriving for an "ignored until fix available" finding: Snyk
 			// flips ignored=false, the issue comes back as open, and the sync
 			// must move the ticket it parked in Backlog out again.
@@ -828,6 +852,9 @@ func (s *Service) Run(ctx context.Context) (result RunResult, runErr error) {
 			alreadyClosed := isTerminalLinearState(existing, s.cfg.Linear.States)
 			if !alreadyClosed {
 				closedReason = projectClosedReason(existing.Fingerprint, snykSnapshot.ProjectIDs, snykSnapshot.InactiveProjectIDs)
+				if closedReason == "" {
+					closedReason = model.ClosedReasonFindingAbsent
+				}
 			}
 			// For the same reason it keeps its closed state. A project going
 			// away says nothing about how the ticket was closed, and moving a
@@ -887,10 +914,19 @@ func (s *Service) Run(ctx context.Context) (result RunResult, runErr error) {
 				plan.retained(duplicate.ID, "terminal-duplicate")
 				continue
 			}
+			description := duplicate.Description
+			if duplicate.ClosedReason != "" {
+				description = upsertManagedMetadata(description, managedMetadata{
+					Fingerprint:   duplicate.Fingerprint,
+					Identity:      duplicate.Identity,
+					ManagedLabels: duplicate.ManagedLabels,
+					AwaitingFix:   duplicate.AwaitingFix,
+				})
+			}
 			desired := model.DesiredIssue{
 				Fingerprint:   duplicate.Fingerprint,
 				Title:         duplicate.Title,
-				Description:   duplicate.Description,
+				Description:   description,
 				DueDate:       duplicate.DueDate,
 				State:         model.StateCancelled,
 				StateReason:   "duplicate of another managed issue",
@@ -951,12 +987,12 @@ func (s *Service) Run(ctx context.Context) (result RunResult, runErr error) {
 		} else {
 			s.logger.Info("reviewed reconciliation matched; executing buffered operations")
 		}
-		for _, j := range prepared {
+		for i, j := range prepared {
 			if err := runCtx.Err(); err != nil {
 				return result, err
 			}
 			if bound != nil {
-				if err := bound.verify(prepared); err != nil {
+				if err := bound.verifyJob(prepared, i); err != nil {
 					return result, err
 				}
 				bound.result.Status = "partial_or_uncertain"
@@ -1602,10 +1638,8 @@ type managedMetadata struct {
 	Identity string
 	// ManagedLabels is the label set the sync owns on this ticket.
 	ManagedLabels []string
-	// ClosedReason records that the sync cancelled the ticket only because
-	// its Snyk project went missing or was deactivated. Written by the
-	// resolve loop; a normal update from a live finding never carries it, so
-	// it is cleared as soon as the ticket tracks an active finding again.
+	// ClosedReason records the sync-observed disposition at closure. Live
+	// findings never carry it.
 	ClosedReason string
 	// AwaitingFix marks the ticket as parked in Backlog for a finding Snyk
 	// reports as "ignored until fix available". Unlike the awaiting-fix
@@ -1685,6 +1719,23 @@ func fixAvailabilitySummary(finding model.Finding) string {
 		return "no fix available"
 	}
 	return strings.Join(parts, ", ")
+}
+
+func reportedClosureReason(finding model.Finding) string {
+	switch finding.Status {
+	case model.FindingFixed:
+		switch finding.ResolutionType {
+		case "fixed":
+			return model.ClosedReasonFindingFixed
+		case "disappeared":
+			return model.ClosedReasonFindingDisappeared
+		}
+		return model.ClosedReasonFindingResolved
+	case model.FindingIgnored:
+		return model.ClosedReasonFindingIgnored
+	default:
+		return ""
+	}
 }
 
 func issueState(status model.FindingStatus) model.IssueState {
@@ -1783,19 +1834,19 @@ func issueDueDate(dueCfg config.DueDateConfig, finding model.Finding) (effective
 		// Snyk reuses issue IDs when the same vulnerability class reappears on
 		// different code in the same project. The created_at reflects the
 		// ORIGINAL occurrence, not the current one. If updated_at is
-		// significantly newer than created_at (more than the SLA window),
-		// the issue was likely reused for a new occurrence and the SLA
-		// clock should restart from updated_at — otherwise a freshly-
+		// significantly newer than created_at (more than the re-detection
+		// window), the issue was likely reused for a new occurrence and the
+		// SLA clock should restart from updated_at — otherwise a freshly-
 		// detected occurrence gets a months-old due date and is immediately
 		// past due despite the code being only days old.
 		//
-		// The SLA-window threshold avoids false positives from routine
-		// re-scans that bump updated_at by a day or two, and avoids daily
-		// churn: once updated_at stabilizes, the due date is stable too.
+		// The window avoids false positives from routine re-scans that bump
+		// updated_at by a day or two, and avoids daily churn: once
+		// updated_at stabilizes, the due date is stable too.
 		if !finding.UpdatedAt.IsZero() {
-			slaDays := severitySLADays(dueCfg, finding.Severity)
+			windowDays := redetectionWindowDays(dueCfg, finding.Severity)
 			updatedAtUTC := finding.UpdatedAt.UTC()
-			if slaDays > 0 && updatedAtUTC.Sub(createdAtUTC) > time.Duration(slaDays)*24*time.Hour {
+			if windowDays > 0 && updatedAtUTC.Sub(createdAtUTC) > time.Duration(windowDays)*24*time.Hour {
 				baseDate = time.Date(updatedAtUTC.Year(), updatedAtUTC.Month(), updatedAtUTC.Day(), 0, 0, 0, 0, time.UTC)
 				basis = "issue re-detection (updated_at)"
 				usedUpdatedAtFallback = true
@@ -1816,10 +1867,30 @@ func utcDate(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 }
 
+// redetectionWindowDays returns how many days updated_at must run past
+// created_at before issueDueDate treats the finding as a reused issue ID, or
+// 0 if the severity is unknown. The window is the configured SLA, capped at
+// the default SLA the rule shipped with (15/30/45/90 days). Without the cap,
+// lengthening an SLA would stop the rule from covering findings it already
+// covers, and their due dates would move from updated_at back to the older
+// created_at, which is earlier.
+func redetectionWindowDays(dueCfg config.DueDateConfig, severity string) int {
+	var maxDays int
+	switch issuePriority(severity) {
+	case 1:
+		maxDays = 15
+	case 2:
+		maxDays = 30
+	case 3:
+		maxDays = 45
+	case 4:
+		maxDays = 90
+	}
+	return min(severitySLADays(dueCfg, severity), maxDays)
+}
+
 // severitySLADays returns the SLA day count for a given severity, or 0 if
-// the severity is unknown. Used by issueDueDate to detect issue-ID reuse:
-// if updated_at exceeds created_at by more than the SLA window, the issue
-// was likely reused for a new occurrence and the SLA clock should restart.
+// the severity is unknown.
 func severitySLADays(dueCfg config.DueDateConfig, severity string) int {
 	switch issuePriority(severity) {
 	case 1:
@@ -2020,8 +2091,8 @@ func missingFindingState(fingerprint string, activeProjects map[string]struct{},
 
 // projectClosedReason returns the metadata closed_reason for a ticket the
 // resolve loop cancels because its Snyk project is gone or deactivated, or ""
-// when the project is still active (the ticket is Done because the finding
-// is no longer present, which is a fix, not a machine-made closure).
+// when there is no project-specific closure reason. Absence of a finding
+// in an active project is not proof of a fix.
 func projectClosedReason(fingerprint string, activeProjects map[string]struct{}, inactiveProjects map[string]struct{}) string {
 	projectID, ok := FingerprintProjectID(fingerprint)
 	if !ok {

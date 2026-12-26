@@ -77,6 +77,9 @@ type Finding struct {
 	// or when the sync runs without a cache.
 	IgnoreEndedAt time.Time
 
+	// ResolutionType distinguishes an explicit Snyk disposition from generic resolved status.
+	ResolutionType string
+
 	// LastResolvedAt is the most recent last_resolved_at Snyk reports across
 	// the issue's coordinates: when Snyk last saw this issue resolved. Zero
 	// means Snyk reports no resolution at all. LastResolvedAtInvalid is set
@@ -178,10 +181,8 @@ type ExistingIssue struct {
 	// the identity line existed. It lets the sync re-find a ticket after
 	// Snyk recreates its project under a new project ID.
 	Identity string
-	// ClosedReason is the machine-readable reason the sync recorded in the
-	// metadata block when it cancelled the ticket because its Snyk project
-	// disappeared (ClosedReasonProjectMissing / ClosedReasonProjectDeactivated),
-	// or "" when the sync did not close it for that reason.
+	// ClosedReason is the machine-readable reason the sync recorded when it
+	// closed the ticket, or "" if no reason was recorded.
 	ClosedReason string
 	// AwaitingFix records that the sync parked this ticket in Backlog
 	// because Snyk reported the ignore as "until fix available"
@@ -193,11 +194,14 @@ type ExistingIssue struct {
 	AwaitingFix bool
 }
 
-// Closed reasons the sync records in the metadata block when it cancels a
-// ticket only because its Snyk project stopped reporting. They mark the
-// closure as machine-made (not a fix and not a human decision), which is
-// what makes the ticket safe to rebind when Snyk recreates the project.
+// Closed reasons the sync records in the managed metadata block. Only the
+// two project reasons are eligible for rebind on project recreation.
 const (
+	ClosedReasonFindingFixed       = "finding-fixed"
+	ClosedReasonFindingDisappeared = "finding-disappeared"
+	ClosedReasonFindingResolved    = "finding-resolved-unconfirmed"
+	ClosedReasonFindingIgnored     = "finding-ignored"
+	ClosedReasonFindingAbsent      = "finding-absent"
 	ClosedReasonProjectMissing     = "project-missing"
 	ClosedReasonProjectDeactivated = "project-deactivated"
 )

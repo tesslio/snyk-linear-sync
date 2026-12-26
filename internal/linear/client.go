@@ -19,6 +19,7 @@ import (
 	linearapi "github.com/guillermo/linear/linear-api"
 
 	"github.com/tesslio/snyk-linear-sync/internal/config"
+	"github.com/tesslio/snyk-linear-sync/internal/diagnostic"
 	"github.com/tesslio/snyk-linear-sync/internal/httpx"
 	"github.com/tesslio/snyk-linear-sync/internal/model"
 )
@@ -47,6 +48,10 @@ type Client struct {
 	// a carried-forward sibling when the sync asserts its own child of that group.
 	managedLabelGroupIDs map[string]string
 	blockedUntil         time.Time
+	// limiter is the transport's view of Linear's rate-limit windows, read
+	// to wait out a rejection until the reset Linear announced. It is nil
+	// for clients built directly in tests.
+	limiter *httpx.AdaptiveTransport
 }
 
 // linearIssueNode is the shared GraphQL shape for an issue returned by
@@ -79,7 +84,15 @@ type linearIssueNode struct {
 	} `json:"labels"`
 }
 
+const linearEndpoint = "https://api.linear.app/graphql"
+
 func New(cfg config.LinearConfig, maxConcurrency int, logger *slog.Logger) *Client {
+	return NewWithEndpoint(cfg, linearEndpoint, maxConcurrency, logger)
+}
+
+// NewWithEndpoint is New against another GraphQL endpoint. Tests use it to run
+// the real client, transport and pacing against a local Linear double.
+func NewWithEndpoint(cfg config.LinearConfig, endpoint string, maxConcurrency int, logger *slog.Logger) *Client {
 	base := httpx.NewAdaptiveTransport("linear", maxConcurrency, logger, nil)
 	httpClient := &http.Client{
 		CheckRedirect: linearRedirect,
@@ -92,12 +105,13 @@ func New(cfg config.LinearConfig, maxConcurrency int, logger *slog.Logger) *Clie
 
 	return &Client{
 		cfg:                  cfg,
-		gql:                  gqlclient.New("https://api.linear.app/graphql", httpClient),
+		gql:                  gqlclient.New(endpoint, httpClient),
 		log:                  logger,
 		statesByName:         map[string]string{},
 		statesByType:         map[string]string{},
 		managedLabelIDs:      map[string]string{},
 		managedLabelGroupIDs: map[string]string{},
+		limiter:              base,
 	}
 }
 
@@ -1177,9 +1191,8 @@ func extractIdentity(description string) string {
 	return metadataValue(description, "identity:")
 }
 
-// extractClosedReason returns the closed_reason the sync recorded in the
-// metadata block when it cancelled the ticket because its Snyk project
-// disappeared, or "".
+// extractClosedReason returns the closure disposition from the managed
+// metadata block, or "" if none was recorded.
 func extractClosedReason(description string) string {
 	return metadataValue(description, "closed_reason:")
 }
@@ -1905,14 +1918,30 @@ func commentCreateMutation(size int) string {
 	return builder.String()
 }
 
-func (c *Client) execute(ctx context.Context, op *gqlclient.Operation, out any) error {
+func (c *Client) execute(ctx context.Context, op *gqlclient.Operation, out any) (failure error) {
+	start := time.Now()
+	attempts := 0
+	exhausted := false
+	defer func() {
+		if failure != nil {
+			record := diagnostic.Record{Provider: "linear", Stage: "linear_graphql", Endpoint: "/graphql", Method: "POST", Phase: "operation", Scope: "graphql_execute", Family: diagnostic.Family(failure), Attempts: new(attempts), RetryExhausted: new(exhausted)}
+			if httpError, ok := errors.AsType[*gqlclient.HTTPError](failure); ok {
+				record.Status = new(httpError.StatusCode)
+				record.Family = "http_status"
+			} else if _, ok := errors.AsType[*gqlclient.Error](failure); ok {
+				record.Family = "graphql"
+			}
+			diagnostic.Emit(c.log, record, start)
+		}
+	}()
 	var lastErr error
 	destination := reflect.ValueOf(out)
 	if destination.Kind() != reflect.Pointer || destination.IsNil() {
 		return fmt.Errorf("Linear response destination must be a non-nil pointer")
 	}
 
-	for attempt := range 6 {
+	var waited time.Duration
+	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -1924,39 +1953,60 @@ func (c *Client) execute(ctx context.Context, op *gqlclient.Operation, out any) 
 		// retry's response: omitted fields must remain absent, not look complete
 		// because a failed earlier attempt happened to populate them.
 		response := reflect.New(destination.Type().Elem())
-		if err := c.gql.Execute(ctx, op, response.Interface()); err != nil {
-			lastErr = err
-			if httpx.RetriesDisabled(ctx) || !isLinearRateLimitError(err) {
-				// Preserve decoded acknowledgements on the final attempt. In
-				// particular, create callers need IDs from partial responses.
-				// The error still forbids using partial reads as complete data.
-				destination.Elem().Set(response.Elem())
-				return err
-			}
-
-			delay := linearRateLimitBackoff(attempt)
-			c.noteRateLimit(delay)
-			c.log.Warn("Linear GraphQL rate limit reached",
-				slog.Duration("retry_after", delay),
-				slog.Int("attempt", attempt+1),
-			)
-
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
-			}
-			continue
+		attempts++
+		err := c.gql.Execute(ctx, op, response.Interface())
+		if err == nil {
+			destination.Elem().Set(response.Elem())
+			return nil
+		}
+		lastErr = err
+		// Linear refuses a request over its rate limit before running it, so a
+		// refused request is safe to send again. With retries disabled (a
+		// mutation whose outcome must never be guessed), send it again only when
+		// the response proves it was refused whole: every error is a rate-limit
+		// refusal and no data came back.
+		if !isLinearRateLimitError(err) || httpx.RetriesDisabled(ctx) && !rejectedBeforeExecution(err, response) {
+			// Preserve decoded acknowledgements on the final attempt. In
+			// particular, create callers need IDs from partial responses.
+			// The error still forbids using partial reads as complete data.
+			destination.Elem().Set(response.Elem())
+			return err
 		}
 
-		destination.Elem().Set(response.Elem())
-		return nil
+		// Wait until the window Linear announced resets. Without one, back off.
+		delay := linearRateLimitBackoff(attempt)
+		if c.limiter != nil {
+			if untilReset := time.Until(c.limiter.BlockedUntil()); untilReset > 0 {
+				delay = untilReset
+			}
+		}
+		if waited+delay > linearMaxRateLimitWait {
+			break
+		}
+		waited += delay
+		c.noteRateLimit(delay)
+		c.log.Warn("Linear GraphQL rate limit reached",
+			slog.Duration("retry_after", delay),
+			slog.Int("attempt", attempt+1),
+		)
+
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
 	}
 
+	exhausted = true
 	return lastErr
 }
+
+// linearMaxRateLimitWait bounds how long one operation waits out rate-limit
+// refusals in total. Linear's quotas reset hourly, so a large run may wait
+// most of an hour more than once; the run's own deadline still applies.
+var linearMaxRateLimitWait = 2 * time.Hour
 
 func (c *Client) waitForRateLimitWindow(ctx context.Context) error {
 	for {
@@ -1992,9 +2042,125 @@ func isLinearRateLimitError(err error) bool {
 	if err == nil {
 		return false
 	}
+	var httpError *gqlclient.HTTPError
+	if errors.As(err, &httpError) && httpError.StatusCode == http.StatusTooManyRequests {
+		return true
+	}
+	if slices.ContainsFunc(graphQLErrors(err), isRateLimitGraphQLError) {
+		return true
+	}
 
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "ratelimit exceeded") || strings.Contains(msg, "rate limit exceeded")
+}
+
+// rejectedBeforeExecution reports whether a failed response proves the server
+// refused the whole request for its rate limit and ran none of it: an HTTP 429
+// with no GraphQL body, or GraphQL errors that all carry the RATELIMITED code,
+// with no data decoded. Anything else, including a transport error or a
+// response that carried data, leaves the outcome uncertain.
+func rejectedBeforeExecution(err error, response reflect.Value) bool {
+	if !response.IsValid() || !noDataDecoded(response.Elem()) {
+		return false
+	}
+	inner := err
+	if httpError, ok := errors.AsType[*gqlclient.HTTPError](err); ok {
+		if httpError != err {
+			return false
+		}
+		if httpError.Unwrap() == nil {
+			return httpError.StatusCode == http.StatusTooManyRequests
+		}
+		inner = httpError.Unwrap()
+	}
+	errs := graphQLErrors(inner)
+	if len(errs) == 0 || len(errs) != countLeafErrors(inner) {
+		return false
+	}
+	for _, graphQLError := range errs {
+		if !isExplicitRateLimitRefusal(graphQLError) {
+			return false
+		}
+	}
+	return true
+}
+
+// isExplicitRateLimitRefusal reports whether a GraphQL error carries Linear's
+// RATELIMITED code. Only that code, not a message that merely mentions a rate
+// limit, proves a mutation was refused unrun.
+func isExplicitRateLimitRefusal(err *gqlclient.Error) bool {
+	if err == nil || len(err.Extensions) == 0 {
+		return false
+	}
+	var extensions struct {
+		Code string `json:"code"`
+	}
+	return json.Unmarshal(err.Extensions, &extensions) == nil && strings.EqualFold(extensions.Code, "RATELIMITED")
+}
+
+// noDataDecoded reports whether a response destination is still empty: a nil
+// or empty map, or a value with every field unset.
+func noDataDecoded(v reflect.Value) bool {
+	if v.Kind() == reflect.Map {
+		return v.Len() == 0
+	}
+	return v.IsZero()
+}
+
+func isRateLimitGraphQLError(err *gqlclient.Error) bool {
+	if err == nil {
+		return false
+	}
+	if isExplicitRateLimitRefusal(err) {
+		return true
+	}
+	msg := strings.ToLower(err.Message)
+	return strings.Contains(msg, "ratelimit exceeded") || strings.Contains(msg, "rate limit exceeded")
+}
+
+// graphQLErrors collects every GraphQL error in err's tree.
+func graphQLErrors(err error) []*gqlclient.Error {
+	var found []*gqlclient.Error
+	var walk func(error)
+	walk = func(err error) {
+		switch e := err.(type) {
+		case nil:
+		case *gqlclient.Error:
+			found = append(found, e)
+		case interface{ Unwrap() []error }:
+			for _, inner := range e.Unwrap() {
+				walk(inner)
+			}
+		case interface{ Unwrap() error }:
+			walk(e.Unwrap())
+		}
+	}
+	walk(err)
+	return found
+}
+
+// countLeafErrors counts the errors at the leaves of err's tree, so a tree that
+// mixes GraphQL errors with any other error is never read as all rate limits.
+func countLeafErrors(err error) int {
+	switch e := err.(type) {
+	case nil:
+		return 0
+	case interface{ Unwrap() []error }:
+		n := 0
+		for _, inner := range e.Unwrap() {
+			n += countLeafErrors(inner)
+		}
+		return n
+	case *gqlclient.Error:
+		return 1
+	case interface{ Unwrap() error }:
+		if inner := e.Unwrap(); inner != nil {
+			return countLeafErrors(inner)
+		}
+		return 1
+	default:
+		return 1
+	}
 }
 
 func linearRateLimitBackoff(attempt int) time.Duration {

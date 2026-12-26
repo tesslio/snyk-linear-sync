@@ -318,8 +318,8 @@ CI enforces all of these: `gofmt -l`, `go fix` + `git diff --exit-code`,
 - Keeps the Snyk REST API link as a secondary reference.
 - Includes repository, project reference, target file, and source location details when Snyk provides them.
 - Batches Linear create and update mutations to reduce request pressure.
-- Retries and backs off on Linear rate limiting.
-- Parses `Retry-After: 0` as zero delay; request-limit headers and shared rate-limit windows retain precedence, including their fallback delays.
+- Paces itself on Linear's request, complexity and endpoint quotas, waiting for each announced reset. A create Linear refused for its rate limit, with every error carrying the `RATELIMITED` code and no data returned, is sent again after the reset; any other failed create is never resent, and in bound and reviewed runs no other failed mutation is resent either.
+- Parses `Retry-After: 0` as zero delay. Request-limit headers and shared rate-limit windows retain precedence, including their fallback delays.
 - Normalizes common Linear markdown rewrites when comparing descriptions so steady-state runs do not churn, and ignores the scanned commit and line numbers of Snyk Code findings, so a rescan that changes nothing else does not rewrite every ticket of the repository. The commit and line links on a ticket are refreshed when anything else about its finding changes.
 
 ## Linear Permissions
@@ -361,7 +361,7 @@ closed_reason: project-missing
 
 - `fingerprint` is the exact join key to the Snyk finding.
 - `identity` is a project-independent hash of the finding (project origin, name, target file, target reference, repository and Kubernetes cluster, issue key, and location). It is written on every create and update and lets the sync find the ticket again if Snyk recreates the project under a new project ID. Tickets created before this line existed gain it on their next update; the first run after upgrading therefore updates every matched ticket once (a metadata-only change, so no change comment is posted).
-- `closed_reason` is present only on tickets the sync cancelled because their Snyk project went missing (`project-missing`) or was deactivated (`project-deactivated`). It marks the closure as machine-made, not a fix or a human decision. It is dropped as soon as the ticket tracks a live finding again.
+- `closed_reason` records why the sync closed an existing open issue. The `finding-fixed` reason requires Snyk REST `status: resolved`, `resolution.type: fixed`, a valid `resolution.resolved_at`, and no open coordinates. An explicit `disappeared` resolution is recorded separately as `finding-disappeared` and is not proof of a fix. Generic resolution (`finding-resolved-unconfirmed`), an ignore (`finding-ignored`), absence from a scan (`finding-absent`), and missing/deactivated projects (`project-missing` / `project-deactivated`) are not proof of a fix. The accompanying `fingerprint` identifies the exact project and finding occurrence. The sync does not backfill reasons onto already-closed issues, and a live finding clears the reason when the ticket is reused. Consumers must verify the sync writer and current finding state, not trust editable issue text or a terminal Linear state alone.
 
 Changing or removing that block can cause duplicate issues or prevent updates from matching the correct Linear issue.
 
@@ -605,12 +605,14 @@ Default due date offsets:
 
 - critical -> 15 days
 - high -> 30 days
-- medium -> 45 days
+- medium -> 60 days
 - low -> 90 days
 
 The base date is normally the Snyk issue `created_at` timestamp. For temporarily ignored issues, the base date is the ignore expiry date, so the due date extends to the normal severity SLA calculated from when the ignore expires. That stays true after the ignore has lapsed, and after Snyk's v1 ignores endpoint has stopped returning the expired record: the sync remembers the expiry in its cache (see [Cache Behavior](#cache-behavior)), so the due date does not regress to `created_at` + SLA.
 
 Issues ignored "until fix is available" have no due date. The SLA clock is paused while the issue is blocked on an upstream fix. When a fix becomes available, Snyk flips `ignored=false`; the sync records the day it first sees that, and the due date is that day + severity offset from then on, so it is the same on every later run. An ignore of this kind that reaches its own expiry with no fix is dated from the expiry, like any expired snooze, and the change comment names the ignore expiry rather than fix availability. A revoked ignore until fix available is dated like a fix arrival.
+
+Snyk reuses an issue ID when the same problem type reappears on different code, so `created_at` can predate the current occurrence by months. When `updated_at` is more than a re-detection window past `created_at`, the base is `updated_at` instead, and once the ticket has a due date the sync keeps it rather than following later `updated_at` bumps. The window is the severity's SLA offset, capped at 15 (critical), 30 (high), 45 (medium) or 90 (low) days, so lengthening an SLA never moves a re-detected finding's due date back to the earlier `created_at` base.
 
 All bases are UTC calendar dates, whatever the host's time zone.
 
@@ -744,7 +746,7 @@ are created exclusively with mode `0600`:
 
 - `PATH` (the `--plan-json` file): complete v2 reconciliation intent from one validated fresh Snyk
   load, one Linear planning load and complete required reopen history. The exact
-  file, including its trailing newline, must fit within 32 MiB before dispatch. This file remains
+  file, including its trailing newline, must fit within 256 MiB before dispatch. This file remains
   an unattempted plan, not an execution receipt.
 - `PATH.receipts/attempt.json`: schema version `1`, status `attempt_started`, `started_at`, exact
   file-byte `plan_sha256`, full buffered-payload `jobs_sha256`, `creates`,
@@ -851,3 +853,16 @@ Pending ages and unverified counters survive deferral. Missing restored work
 refuses rather than silently resetting its age; only a create-to-issue handoff
 can transfer ownership through a fingerprint. Three unverified selections while
 work remains pending stop further progress, even with intervening deferrals.
+
+### Safe external failure diagnostics
+
+Instrumented external failures emit a versioned `diagnostic_json` log field with
+fixed provider/stage/endpoint labels, failure family, observed status, scoped
+attempt counts and elapsed time. See [the version 1 contract and fixtures](docs/failure-diagnostics-v1.md).
+Only validated diagnostic objects are suitable for retained evidence; ordinary
+logs and returned errors can contain private values. These records do not change
+retries or establish the final sync outcome.
+
+Body-read failures retain the `response_read` phase, separate from decode and
+validation failures. Joined error branches preserve cancellation and timeout
+precedence regardless of branch order.

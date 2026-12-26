@@ -837,6 +837,54 @@ func TestDesiredIssueDueDateUsesUpdatedOnReusedIssueID(t *testing.T) {
 	}
 }
 
+// TestDesiredIssueDueDateRedetectionWindow verifies that the re-detection
+// window is the configured SLA capped at the shipped default, so that
+// lengthening an SLA does not drop a finding out of the rule and date it from
+// the older created_at, and a shorter custom SLA keeps its own window.
+func TestDesiredIssueDueDateRedetectionWindow(t *testing.T) {
+	tests := []struct {
+		name       string
+		mediumDays int
+		updatedAt  time.Time
+		want       string
+		fallback   bool
+	}{
+		// 50 days past created_at exceeds the 45-day cap.
+		{"longer SLA is capped", 60, time.Date(2026, time.February, 20, 0, 0, 0, 0, time.UTC), "2026-04-21", true},
+		// 40 days past created_at exceeds a 30-day custom SLA.
+		{"shorter SLA is its own window", 30, time.Date(2026, time.February, 10, 0, 0, 0, 0, time.UTC), "2026-03-12", true},
+		// 40 days past created_at is within the 45-day cap.
+		{"within window uses creation", 60, time.Date(2026, time.February, 10, 0, 0, 0, 0, time.UTC), "2026-03-02", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{
+				Linear: config.LinearConfig{
+					Due: config.DueDateConfig{MediumDays: tc.mediumDays},
+				},
+			}
+			finding := model.Finding{
+				Fingerprint: "snyk:project-a:issue-1:src/file.py",
+				SnykIssueID: "issue-1",
+				ProjectName: "Project A",
+				Severity:    "medium",
+				Status:      model.FindingOpen,
+				CreatedAt:   time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC),
+				UpdatedAt:   tc.updatedAt,
+			}
+
+			desired := desiredIssue(cfg, finding)
+
+			if desired.DueDate != tc.want {
+				t.Fatalf("desired due date = %q, want %q", desired.DueDate, tc.want)
+			}
+			if desired.DueDateUsedUpdatedAtFallback != tc.fallback {
+				t.Fatalf("DueDateUsedUpdatedAtFallback = %v, want %v", desired.DueDateUsedUpdatedAtFallback, tc.fallback)
+			}
+		})
+	}
+}
+
 // TestDesiredIssueDueDateDoesNotUseUpdatedAtForRecentIssue verifies that
 // when updated_at is close to created_at (within the SLA window), the SLA
 // clock uses created_at as before. This avoids false positives from routine
@@ -5341,6 +5389,8 @@ func TestRunDoesNotRebindTicketClosedByFixOrPerson(t *testing.T) {
 		closedReason string
 	}{
 		{name: "done by fix or person", state: "Done"},
+		{name: "done with explicit fix evidence", state: "Done", closedReason: model.ClosedReasonFindingFixed},
+		{name: "cancelled with finding evidence", state: "Cancelled", closedReason: model.ClosedReasonFindingDisappeared},
 		{name: "cancelled by person", state: "Cancelled"},
 		// A person moved a sync-cancelled ticket to Done: their decision wins.
 		{name: "sync-cancelled then moved to done", state: "Done", closedReason: model.ClosedReasonProjectMissing},
@@ -5662,8 +5712,56 @@ func TestRunResolveLoopRecordsClosedReasonOnlyWhenSyncCloses(t *testing.T) {
 	if r, ok := reasons["done"]; ok && r != "" {
 		t.Fatalf("ticket already Done before its project vanished got closed_reason %q; that closure was not the sync's", r)
 	}
-	if reasons["fixed"] != "" {
-		t.Fatalf("ticket resolved in an active project got closed_reason %q", reasons["fixed"])
+	if got := reasons["fixed"]; got != model.ClosedReasonFindingAbsent {
+		t.Fatalf("missing finding in active project closed_reason = %q, want %q", got, model.ClosedReasonFindingAbsent)
+	}
+}
+
+func TestRunRecordsClosureReasonOnlyForObservedTransition(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		state    string
+		old      string
+		status   model.FindingStatus
+		resolved string
+		want     string
+	}{
+		{"explicit fix", "Todo", "", model.FindingFixed, "fixed", model.ClosedReasonFindingFixed},
+		{"explicit disappearance", "Todo", "", model.FindingFixed, "disappeared", model.ClosedReasonFindingDisappeared},
+		{"generic resolution", "Todo", "", model.FindingFixed, "", model.ClosedReasonFindingResolved},
+		{"ignored", "Todo", "", model.FindingIgnored, "", model.ClosedReasonFindingIgnored},
+		{"already closed", "Done", "", model.FindingFixed, "fixed", ""},
+		{"preserve confirmed fix", "Done", model.ClosedReasonFindingFixed, model.FindingFixed, "fixed", model.ClosedReasonFindingFixed},
+		{"preserve confirmed fix without new resolution evidence", "Done", model.ClosedReasonFindingFixed, model.FindingFixed, "", model.ClosedReasonFindingFixed},
+		{"preserve original ignore on later fix", "Cancelled", model.ClosedReasonFindingIgnored, model.FindingFixed, "fixed", model.ClosedReasonFindingIgnored},
+		{"clear stale reason on active finding", "Todo", model.ClosedReasonFindingFixed, model.FindingOpen, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := minimalCfg()
+			f := recreatedProjectFinding("project-a", "issue-a")
+			f.Status, f.ResolutionType = tc.status, tc.resolved
+			d := desiredIssue(cfg, f)
+			if tc.old != "" {
+				d.Description = upsertManagedMetadata(d.Description, managedMetadata{
+					Fingerprint: f.Fingerprint, ClosedReason: tc.old, Identity: model.FindingIdentity(f),
+				})
+			}
+			existing := storedIssue("existing-1", "SNYK-1", tc.state, d)
+			linear := &fakeLinear{snapshot: []model.ExistingIssue{existing}}
+			snyk := fakeSnyk{snapshot: model.SnykSnapshot{
+				Findings: []model.Finding{f}, ProjectIDs: map[string]struct{}{"project-a": {}},
+			}}
+			if _, err := New(cfg, discardLogger(), snyk, linear, nil).Run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			got := existing.ClosedReason
+			if len(linear.updated) == 1 {
+				got = storedIssue("", "", "", linear.updated[0]).ClosedReason
+			}
+			if len(linear.updated) > 1 || len(linear.created) != 0 || got != tc.want {
+				t.Fatalf("updates=%d creates=%d closed_reason=%q; want closed_reason=%q", len(linear.updated), len(linear.created), got, tc.want)
+			}
+		})
 	}
 }
 

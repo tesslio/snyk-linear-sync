@@ -31,7 +31,7 @@ const (
 	defaultProtectedLabels   = "df:kikimora-snyk,df:kikimora-snyk-complete,df:kikimora-snyk-invalid"
 	defaultCriticalDueDays   = 15
 	defaultHighDueDays       = 30
-	defaultMediumDueDays     = 45
+	defaultMediumDueDays     = 60
 	defaultLowDueDays        = 90
 	defaultWorkerCount       = 16
 	defaultSnykConcurrency   = 6

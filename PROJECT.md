@@ -86,7 +86,7 @@ Update the Linear issue when managed fields differ:
 
 When a previously tracked finding no longer exists in Snyk but its Snyk project still exists, move the Linear issue to the resolved state.
 
-When a previously tracked finding no longer exists because its Snyk project no longer exists, cancel the Linear issue instead. When the sync itself closes an open ticket this way it records `closed_reason: project-missing` (or `project-deactivated`) in the metadata block, so a later run can tell the closure was machine-made and rebind the ticket if the project is recreated. A ticket that is already closed keeps its state and records no `closed_reason`: a `Done` ticket stays `Done`, because the project going away says nothing about how the ticket was closed.
+When a previously tracked finding no longer exists because its Snyk project no longer exists, cancel the Linear issue instead. When the sync itself closes an open ticket this way it records `closed_reason: project-missing` (or `project-deactivated`) in the metadata block, so a later run can tell the closure was machine-made and rebind the ticket if the project is recreated. A ticket that is already closed keeps its state and any existing reason: a `Done` ticket stays `Done`, because the project going away says nothing about how the ticket was closed. On a new source-ticket closure, record the exact disposition in the managed metadata with the fingerprint. Only an explicit Snyk REST fix resolution on a resolved issue, with a valid resolution time and no open coordinates, provides `finding-fixed`. Explicit disappearance, generic resolution, a missing finding, and ignores are separate reasons and not proof of a fix. The sync never closes work in other teams.
 
 ### Reopen Guard
 
@@ -293,13 +293,15 @@ Due dates are normally derived from the Snyk issue creation timestamp, not from 
 
 Issues ignored "until fix is available" have no due date. The SLA clock is paused while the issue is blocked on an upstream fix. When a fix becomes available, Snyk flips `ignored=false`; the sync records the day it first saw that in its ignore memory, and from then on the due date is that day + severity offset ("fix availability"), so every run computes the same date. An ignore of this kind that reaches its own expiry with no fix is treated as an expired snooze: the expiry stays the base and the reason says so. A revoked ignore until fix available is dated the same way as a fix arrival, from the day the sync first saw it un-ignored.
 
+A finding whose `updated_at` is more than a re-detection window past `created_at` is treated as a reused Snyk issue ID and dated from `updated_at`; an existing ticket keeps its due date after that, so routine re-scans do not move it. The window is the severity's SLA offset capped at the defaults the rule shipped with (critical 15, high 30, medium 45, low 90 days). Without the cap, lengthening an SLA would drop findings out of the rule and date them from the older `created_at`, moving their due dates earlier.
+
 Every base is taken as a UTC calendar date, so the result does not depend on the host's time zone.
 
 Default offsets:
 
 - critical: 15 days
 - high: 30 days
-- medium: 45 days
+- medium: 60 days
 - low: 90 days
 
 ## Performance Model
@@ -313,7 +315,17 @@ It uses:
 - concurrent Snyk and Linear snapshot loading
 - worker-based reconciliation
 - batched Linear mutations
-- rate-limit backoff
+- rate-limit pacing: every quota Linear reports (requests, complexity and
+  endpoint requests) is read from each response, and once one is spent the next
+  request waits for its announced reset. A request Linear refuses for its rate
+  limit waits for the reset (or its `Retry-After`) and is sent again, never past
+  the run's deadline; the client's own waits for one operation are capped at
+  two hours. A request sent without retries (every create, and every mutation
+  of a bound or reviewed run) is sent again only when Linear's answer proves it
+  refused the whole request: every error carries the `RATELIMITED` code and no
+  data came back. Any other failure of such a request stays uncertain and is
+  never resent. Ordinary runs keep retrying failed update batches one update
+  at a time, as before.
 - SQLite caching
 
 The cache is critical for steady-state performance. A healthy steady-state run should do little or no work when nothing has changed.
@@ -579,7 +591,10 @@ plan-file SHA-256 after binding and before dispatch. Raw source snapshots and
 payloads remain in memory. Receipt paths cannot overwrite existing attempts or
 follow symlinks, and retained directory handles prevent renamed parents from
 redirecting receipt writes. Artifact and payload tampering is checked before
-dispatch. The operator controls and protects the private parent against
+dispatch: the whole buffer once bound and again once dispatch ends, and before
+each batch the artifacts plus that batch's own payload against a per-job digest
+taken at binding, so the check stays linear in the plan size. A bound plan file
+may be up to 256 MiB, enough for tens of thousands of creates. The operator controls and protects the private parent against
 concurrent modification; receipts are local evidence, not signatures.
 
 A validated plan and matching buffered jobs that exceed any limit instead
@@ -707,3 +722,16 @@ the evidence contract must also represent same-fingerprint membership drift:
 matched-ID hash overrides alone can hide a new competing copy even when the
 canonical issue hash did not change. This remains a required integration gate,
 not a case that the current collapsed hash evidence can prove safe.
+
+## External failure evidence
+
+External call boundaries emit the [version 1 diagnostic contract](docs/failure-diagnostics-v1.md)
+without copying URLs, bodies, credentials, headers or arbitrary error text.
+Attempt counts are scoped to the boundary that observed them; unavailable facts
+remain unknown. Diagnostics are observational: retries, complete-source checks,
+mutation authorization, lineage and cache safeguards retain their existing behavior.
+Consumers own validation, bounded retention and truthful final-outcome reporting.
+
+Body-read failures retain the `response_read` phase, separate from decode and
+validation failures. Joined error branches preserve cancellation and timeout
+precedence regardless of branch order.
